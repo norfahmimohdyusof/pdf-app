@@ -23,6 +23,7 @@ function buildMenu() {
       submenu: [
         item('Open…', 'open', 'CmdOrCtrl+O'),
         item('Merge PDFs…', 'openMerge', 'CmdOrCtrl+M'),
+        item('Images to PDF…', 'imagesToPdf', 'CmdOrCtrl+Shift+N'),
         item('Insert PDF into This Document…', 'insert', 'CmdOrCtrl+Shift+I'),
         { type: 'separator' },
         item('Save', 'save', 'CmdOrCtrl+S'),
@@ -145,6 +146,37 @@ ipcMain.handle('confirm', async (_e, { message, detail, buttons }) => {
   const btns = buttons || ['Yes', 'Cancel'];
   const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: btns, defaultId: 0, cancelId: btns.length - 1, message, detail });
   return response;
+});
+
+// ---- Images ----
+const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'];
+ipcMain.handle('open-images', async () => {
+  const res = await dialog.showOpenDialog(win, {
+    title: 'Choose images',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Images', extensions: IMAGE_EXT }],
+  });
+  if (res.canceled) return [];
+  return readFiles(res.filePaths);
+});
+ipcMain.handle('choose-folder', async (_e, { title } = {}) => {
+  const res = await dialog.showOpenDialog(win, { title: title || 'Choose a folder', properties: ['openDirectory', 'createDirectory'] });
+  return res.canceled ? null : res.filePaths[0];
+});
+/** Write into a folder without overwriting: "name.pdf", then "name (2).pdf", ... Returns the path used. */
+ipcMain.handle('write-unique', async (_e, { dir, name, data }) => {
+  const ext = path.extname(name);
+  const stem = path.basename(name, ext);
+  for (let n = 1; n < 1000; n++) {
+    const p = path.join(dir, n === 1 ? name : `${stem} (${n})${ext}`);
+    try {
+      await fs.writeFile(p, Buffer.from(data), { flag: 'wx' });
+      return p;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error('Could not find a free file name.');
 });
 
 // ---- Digital signatures ----

@@ -760,6 +760,159 @@ $('#mergeGo').addEventListener('click', () =>
   })
 );
 
+// ---------- Images to PDF ----------
+let imgQueue = []; // [{ name, path, data, url, width, height }]
+const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+
+function mimeFor(name) {
+  const ext = name.split('.').pop().toLowerCase();
+  return { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' }[ext] || 'application/octet-stream';
+}
+
+/** Read the EXIF orientation of a JPEG (1 = normal). */
+function jpegOrientation(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return 1;
+  let off = 2;
+  while (off + 4 < v.byteLength) {
+    const marker = v.getUint16(off);
+    const len = v.getUint16(off + 2);
+    if (marker === 0xffe1 && v.getUint32(off + 4) === 0x45786966) {
+      const tiff = off + 10;
+      const little = v.getUint16(tiff) === 0x4949;
+      const dirStart = tiff + v.getUint32(tiff + 4, little);
+      const entries = v.getUint16(dirStart, little);
+      for (let i = 0; i < entries; i++) {
+        const e = dirStart + 2 + i * 12;
+        if (e + 10 > v.byteLength) break;
+        if (v.getUint16(e, little) === 0x0112) return v.getUint16(e + 8, little);
+      }
+      return 1;
+    }
+    if ((marker & 0xff00) !== 0xff00) break;
+    off += 2 + len;
+  }
+  return 1;
+}
+
+/** Turn an image file into bytes pdf-lib can embed (PNG or JPEG), applying EXIF rotation. */
+async function imageForPdf(item) {
+  const mime = mimeFor(item.name);
+  if (mime === 'image/png') return { bytes: item.data, type: 'png' };
+  if (mime === 'image/jpeg' && jpegOrientation(item.data) === 1) return { bytes: item.data, type: 'jpg' };
+  // Other formats, or rotated JPEG photos: redraw through a canvas (the browser applies EXIF rotation).
+  const img = await loadImage(item.url);
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const ctx = c.getContext('2d');
+  const isJpeg = mime === 'image/jpeg';
+  if (isJpeg) {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+  }
+  ctx.drawImage(img, 0, 0);
+  const blob = await new Promise((res) => c.toBlob(res, isJpeg ? 'image/jpeg' : 'image/png', 0.92));
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), type: isJpeg ? 'jpg' : 'png' };
+}
+
+async function addImageFiles(files) {
+  for (const f of files) {
+    if (!IMAGE_RE.test(f.name)) continue;
+    const url = URL.createObjectURL(new Blob([f.data], { type: mimeFor(f.name) }));
+    let width = 0;
+    let height = 0;
+    try {
+      const img = await loadImage(url);
+      width = img.naturalWidth;
+      height = img.naturalHeight;
+    } catch {
+      URL.revokeObjectURL(url);
+      toast(`Skipped ${f.name}: the image could not be read.`, true);
+      continue;
+    }
+    imgQueue.push({ ...f, url, width, height });
+  }
+  renderImgList();
+}
+function renderImgList() {
+  const list = $('#imgList');
+  list.innerHTML = '';
+  if (!imgQueue.length) list.innerHTML = '<li class="empty">No images yet. Click "Add images…".</li>';
+  imgQueue.forEach((f, i) => {
+    const li = document.createElement('li');
+    const thumb = Object.assign(document.createElement('img'), { src: f.url, alt: '' });
+    const name = Object.assign(document.createElement('span'), { className: 'name', textContent: `${i + 1}. ${f.name}`, title: f.path || f.name });
+    const dims = Object.assign(document.createElement('span'), { className: 'dims', textContent: `${f.width}×${f.height}` });
+    const up = Object.assign(document.createElement('button'), { textContent: '↑', title: 'Move up', disabled: i === 0 });
+    const down = Object.assign(document.createElement('button'), { textContent: '↓', title: 'Move down', disabled: i === imgQueue.length - 1 });
+    const rm = Object.assign(document.createElement('button'), { textContent: '✕', title: 'Remove' });
+    up.onclick = () => {
+      [imgQueue[i - 1], imgQueue[i]] = [imgQueue[i], imgQueue[i - 1]];
+      renderImgList();
+    };
+    down.onclick = () => {
+      [imgQueue[i + 1], imgQueue[i]] = [imgQueue[i], imgQueue[i + 1]];
+      renderImgList();
+    };
+    rm.onclick = () => {
+      URL.revokeObjectURL(f.url);
+      imgQueue.splice(i, 1);
+      renderImgList();
+    };
+    li.append(thumb, name, dims, up, down, rm);
+    list.append(li);
+  });
+  $('#imgGo').disabled = !imgQueue.length;
+}
+function clearImgQueue() {
+  imgQueue.forEach((f) => URL.revokeObjectURL(f.url));
+  imgQueue = [];
+}
+async function openImagesDialog(initialFiles = null) {
+  clearImgQueue();
+  renderImgList();
+  openModal('#imgModal');
+  if (initialFiles) await addImageFiles(initialFiles);
+  else await addImageFiles(await api.openImages());
+}
+$('#imgAdd').addEventListener('click', () => guard(async () => addImageFiles(await api.openImages())));
+$('#imgPageSize').addEventListener('change', (e) => ($('#imgOrientation').disabled = e.target.value === 'fit'));
+$('#imgGo').addEventListener('click', () =>
+  guard(async () => {
+    if (!imgQueue.length) return;
+    const options = { pageSize: $('#imgPageSize').value, orientation: $('#imgOrientation').value, margin: Number($('#imgMargin').value) };
+    const mode = $('input[name=imgMode]:checked').value;
+    if (mode === 'combine') {
+      if (!(await confirmDiscard())) return;
+      setStatus('Creating PDF…');
+      const images = [];
+      for (const f of imgQueue) images.push(await imageForPdf(f));
+      const doc = await ops.imagesToPdf(images, options);
+      const bytes = await doc.save();
+      const name = imgQueue.length === 1 ? `${imgQueue[0].name.replace(/\.[^.]+$/, '')}.pdf` : 'Images.pdf';
+      closeModal('#imgModal');
+      setStatus('');
+      await loadDocument(bytes, null, name, { dirty: true });
+      clearImgQueue();
+      toast(`Created a ${doc.getPageCount()}-page PDF. Press Ctrl+S to save it.`);
+    } else {
+      const dir = await api.chooseFolder({ title: 'Choose where to save the PDFs' });
+      if (!dir) return;
+      closeModal('#imgModal');
+      let n = 0;
+      for (const f of imgQueue) {
+        setStatus(`Converting ${++n} of ${imgQueue.length}…`);
+        const doc = await ops.imagesToPdf([await imageForPdf(f)], options);
+        await api.writeUnique(dir, `${f.name.replace(/\.[^.]+$/, '')}.pdf`, await doc.save());
+      }
+      setStatus('');
+      toast(`Saved ${n} PDF file${n === 1 ? '' : 's'} to ${dir}.`);
+      clearImgQueue();
+    }
+  })
+);
+
 // ---------- Saving ----------
 async function save(asNew = false) {
   if (!state.doc) return;
@@ -1670,6 +1823,7 @@ $$('#sidebar .tab').forEach((b) =>
 const actions = {
   open: async () => openFiles(await api.openDialog({ multi: false })),
   openMerge: openMergeDialog,
+  imagesToPdf: () => openImagesDialog(),
   save: () => save(false),
   saveAs: () => save(true),
   close: closeDocument,
@@ -1691,7 +1845,7 @@ const actions = {
     $('#search').select();
   },
 };
-const NO_DOC_ACTIONS = ['open', 'openMerge'];
+const NO_DOC_ACTIONS = ['open', 'openMerge', 'imagesToPdf'];
 function runAction(name) {
   const fn = actions[name];
   if (!fn) return;
@@ -1767,7 +1921,14 @@ window.addEventListener('drop', (e) =>
     e.preventDefault();
     dragDepth = 0;
     document.body.classList.remove('dragging');
-    const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter((p) => p && p.toLowerCase().endsWith('.pdf'));
+    const all = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+    const imagePaths = all.filter((p) => IMAGE_RE.test(p));
+    const paths = all.filter((p) => p.toLowerCase().endsWith('.pdf'));
+    if (imagePaths.length && !paths.length) {
+      if (!$('#imgModal').classList.contains('hidden')) await addImageFiles(await api.readPaths(imagePaths));
+      else await openImagesDialog(await api.readPaths(imagePaths));
+      return;
+    }
     if (!paths.length) return;
     const files = await api.readPaths(paths);
     if (state.doc) {

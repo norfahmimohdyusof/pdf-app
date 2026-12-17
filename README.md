@@ -15,6 +15,7 @@ A desktop PDF app for Windows (also runs on macOS and Linux), built with Electro
 | Password | Protect a PDF with a password (AES-256), optionally restrict printing, copying and editing. Opens password-protected PDFs |
 | Forms | Fill PDF form fields (text, checkbox, dropdown, radio) in the **Form** tab |
 | Organize | Grid view to select several pages, drag to reorder, rotate, delete, extract, insert blank pages or other PDFs |
+| Images to PDF | Convert JPG, PNG, WebP, GIF or BMP images into PDF: combine several images (in any order) into one document, or save each image as its own PDF. A4, Letter or image-sized pages, margins, automatic orientation, and phone photo rotation is respected |
 | Merge / split | Merge several PDFs in any order, insert a PDF into the current one, extract or split pages into new files |
 | File | Save / Save As, Undo (Ctrl+Z) |
 
@@ -26,6 +27,7 @@ Annotations, signatures and stamps stay editable while the app is open and are d
 | --- | --- |
 | Ctrl+O / Ctrl+S / Ctrl+Shift+S | Open / Save / Save As |
 | Ctrl+M | Merge PDFs |
+| Ctrl+Shift+N | Images to PDF |
 | Ctrl+Shift+O | Organize pages |
 | Ctrl+Shift+P | Password protection |
 | Ctrl+Shift+D | Digital signature |

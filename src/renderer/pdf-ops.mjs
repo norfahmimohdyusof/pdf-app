@@ -265,5 +265,39 @@ export function createOps(PDFLib) {
     return copy.save();
   }
 
-  return { load, tryEmptyPassword, insertBlankPage, rotatePage, removePage, movePage, insertDocument, extractPages, mergeAll, flattenAnnotations, listFormFields, setFormField, buildOutput };
+  const PAGE_SIZES = { A4: [595.28, 841.89], Letter: [612, 792] };
+
+  /**
+   * Build a PDF from images. `images` = [{ bytes, type: 'png' | 'jpg', name }].
+   * options: { pageSize: 'fit' | 'A4' | 'Letter', margin: points, orientation: 'auto' | 'portrait' | 'landscape' }
+   * With 'fit', each page is exactly the image size (1 px = 0.75 pt, i.e. 96 dpi).
+   */
+  async function imagesToPdf(images, { pageSize = 'fit', margin = 0, orientation = 'auto' } = {}) {
+    const doc = await PDFDocument.create();
+    for (const im of images) {
+      const img = im.type === 'png' ? await doc.embedPng(im.bytes) : await doc.embedJpg(im.bytes);
+      const iw = img.width * 0.75;
+      const ih = img.height * 0.75;
+      let pw;
+      let ph;
+      if (pageSize === 'fit') {
+        pw = iw + margin * 2;
+        ph = ih + margin * 2;
+      } else {
+        const [a, b] = PAGE_SIZES[pageSize] || PAGE_SIZES.A4;
+        const landscape = orientation === 'landscape' || (orientation === 'auto' && iw > ih);
+        [pw, ph] = landscape ? [b, a] : [a, b];
+      }
+      const availW = pw - margin * 2;
+      const availH = ph - margin * 2;
+      const s = pageSize === 'fit' ? 1 : Math.min(availW / iw, availH / ih);
+      const w = iw * s;
+      const h = ih * s;
+      const page = doc.addPage([pw, ph]);
+      page.drawImage(img, { x: (pw - w) / 2, y: (ph - h) / 2, width: w, height: h });
+    }
+    return doc;
+  }
+
+  return { imagesToPdf, load, tryEmptyPassword, insertBlankPage, rotatePage, removePage, movePage, insertDocument, extractPages, mergeAll, flattenAnnotations, listFormFields, setFormField, buildOutput };
 }

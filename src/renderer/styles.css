@@ -218,3 +218,9 @@ button.primary:hover { filter: brightness(1.05); }
 .modal-card h2 { color: var(--blue-dark); }
 .modal-card { border-top: 4px solid var(--blue); }
 .tab.active { border-bottom-width: 3px; }
+
+.img-list li img { width: 48px; height: 48px; object-fit: contain; background: #f1f5f9; border-radius: 4px; flex: none; }
+.img-list li .dims { color: var(--muted); font-size: 11px; flex: none; }
+.img-options { display: flex; gap: 14px; margin: 12px 0 4px; flex-wrap: wrap; }
+.img-options label { margin: 0; }
+.img-options select { display: block; margin-top: 4px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 150px; }

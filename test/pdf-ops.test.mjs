@@ -135,4 +135,16 @@ await test('insert blank page', async () => {
   assert.equal(doc.getPage(1).getWidth(), 300);
 });
 
+await test('images to PDF', async () => {
+  const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR42mP8z8DwnwEIGAEAFwMB/2iCDhwAAAAASUVORK5CYII=', 'base64'));
+  const fit = await ops.imagesToPdf([{ bytes: png, type: 'png' }, { bytes: png, type: 'png' }]);
+  assert.equal(fit.getPageCount(), 2);
+  assert.equal(fit.getPage(0).getWidth(), 1.5);
+  const a4 = await ops.imagesToPdf([{ bytes: png, type: 'png' }], { pageSize: 'A4', margin: 36 });
+  assert.equal(Math.round(a4.getPage(0).getWidth()), 842); // wide image -> landscape
+  const portrait = await ops.imagesToPdf([{ bytes: png, type: 'png' }], { pageSize: 'A4', orientation: 'portrait' });
+  assert.equal(Math.round(portrait.getPage(0).getWidth()), 595);
+  assert.ok((await fit.save()).length > 0);
+});
+
 console.log(`\n${passed} tests passed`);

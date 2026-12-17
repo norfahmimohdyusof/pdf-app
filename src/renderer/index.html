@@ -39,6 +39,7 @@
       <button data-action="rotateRight" class="needs-doc" title="Rotate page right (Ctrl+R)">⟳</button>
       <button data-action="organize" class="needs-doc" title="Organize pages (Ctrl+Shift+O)">Organize</button>
       <button data-action="openMerge" title="Merge PDFs (Ctrl+M)">Merge</button>
+      <button data-action="imagesToPdf" title="Convert images to PDF (Ctrl+Shift+N)">Images→PDF</button>
       <button data-action="extract" class="needs-doc" title="Extract / split pages (Ctrl+E)">Extract</button>
     </div>
 
@@ -73,8 +74,9 @@
           <div class="welcome-actions">
             <button class="primary" data-action="open">Open PDF</button>
             <button data-action="openMerge">Merge PDFs</button>
+            <button data-action="imagesToPdf">Images to PDF</button>
           </div>
-          <p class="hint">or drag PDF files here</p>
+          <p class="hint">or drag PDF or image files here</p>
         </div>
       </div>
       <div id="pages"></div>
@@ -195,6 +197,45 @@
       <div class="modal-actions">
         <button data-modal-cancel>Cancel</button>
         <button class="primary" id="mergeGo">Merge</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Images to PDF -->
+  <div class="modal hidden" id="imgModal">
+    <div class="modal-card wide">
+      <h2>Images to PDF</h2>
+      <p class="muted">JPG, PNG, WebP, GIF and BMP. Use the arrows to set the page order.</p>
+      <ul id="imgList" class="merge-list img-list"></ul>
+      <button id="imgAdd">+ Add images…</button>
+      <div class="img-options">
+        <label>Page size
+          <select id="imgPageSize">
+            <option value="A4" selected>A4</option>
+            <option value="Letter">Letter</option>
+            <option value="fit">Same as image</option>
+          </select>
+        </label>
+        <label>Orientation
+          <select id="imgOrientation">
+            <option value="auto" selected>Automatic</option>
+            <option value="portrait">Portrait</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </label>
+        <label>Margin
+          <select id="imgMargin">
+            <option value="0">None</option>
+            <option value="18" selected>Small</option>
+            <option value="36">Normal</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input type="radio" name="imgMode" value="combine" checked /> Combine all images into one PDF (opens in the editor)</label>
+      <label class="check"><input type="radio" name="imgMode" value="separate" /> Save each image as its own PDF (choose a folder)</label>
+      <div class="modal-actions">
+        <button data-modal-cancel>Cancel</button>
+        <button class="primary" id="imgGo">Create PDF</button>
       </div>
     </div>
   </div>
