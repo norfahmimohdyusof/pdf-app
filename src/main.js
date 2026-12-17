@@ -81,7 +81,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 580,
     title: 'Helaian PDF',
-    backgroundColor: '#eef1f4',
+    backgroundColor: '#eef3fb',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

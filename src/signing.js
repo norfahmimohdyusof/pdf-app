@@ -61,10 +61,10 @@ async function signPdf(pdfBytes, o) {
     const w = 210;
     const h = 58;
     const { x, y } = o.visible;
-    pdfPage.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(0.06, 0.46, 0.43), borderWidth: 1, color: rgb(0.94, 0.99, 0.98) });
+    pdfPage.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(0.11, 0.31, 0.85), borderWidth: 1, color: rgb(0.94, 0.96, 1) });
     const safe = (t) => String(t || '').replace(/[^\x20-\x7E]/g, '?');
     pdfPage.drawText('Digitally signed by', { x: x + 6, y: y + h - 13, size: 7, font, color: rgb(0.3, 0.35, 0.4) });
-    pdfPage.drawText(safe(info.commonName).slice(0, 38), { x: x + 6, y: y + h - 27, size: 11, font: bold, color: rgb(0.06, 0.3, 0.3) });
+    pdfPage.drawText(safe(info.commonName).slice(0, 38), { x: x + 6, y: y + h - 27, size: 11, font: bold, color: rgb(0.12, 0.23, 0.54) });
     pdfPage.drawText(`Date: ${formatDate(signingTime)}`, { x: x + 6, y: y + h - 40, size: 7, font, color: rgb(0.2, 0.2, 0.2) });
     if (o.reason) pdfPage.drawText(`Reason: ${safe(o.reason)}`.slice(0, 55), { x: x + 6, y: y + h - 51, size: 7, font, color: rgb(0.2, 0.2, 0.2) });
     widgetRect = [x, y, x + w, y + h];
