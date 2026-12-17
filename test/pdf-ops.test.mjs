@@ -1,10 +1,10 @@
-// Ujian asas untuk operasi PDF. Jalankan: npm test
+// Basic tests for PDF operations. Run: npm test
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createOps, parsePageRange, displayAxes } from '../src/renderer/pdf-ops.mjs';
 
 const require = createRequire(import.meta.url);
-const PDFLib = require('pdf-lib');
+const PDFLib = require('@cantoo/pdf-lib');
 const ops = createOps(PDFLib);
 const { PDFDocument, StandardFonts } = PDFLib;
 
@@ -48,13 +48,18 @@ await test('displayAxes', () => {
   assert.deepEqual(displayAxes(-90), displayAxes(270));
 });
 
-await test('putar, padam, alih halaman', async () => {
+await test('rotate, delete, move pages', async () => {
   const doc = await ops.load(await makePdf(3, 'A'));
   ops.rotatePage(doc, 0, 90);
   ops.rotatePage(doc, 0, 90);
   ops.rotatePage(doc, 1, -90);
   assert.equal(doc.getPage(0).getRotation().angle, 180);
   assert.equal(doc.getPage(1).getRotation().angle, 270);
+  ops.movePage(doc, 0, 2);
+  assert.equal(doc.getPageCount(), 3);
+  assert.equal(doc.getPages().length, 3);
+  assert.equal(doc.getPage(2).getRotation().angle, 180);
+  ops.movePage(doc, 2, 0);
   ops.movePage(doc, 0, 2);
   assert.equal(doc.getPage(2).getRotation().angle, 180);
   ops.removePage(doc, 0);
@@ -64,12 +69,12 @@ await test('putar, padam, alih halaman', async () => {
   assert.equal(re.getPage(1).getRotation().angle, 180);
 });
 
-await test('tidak boleh padam halaman terakhir', async () => {
+await test('cannot delete the last page', async () => {
   const doc = await ops.load(await makePdf(1, 'A'));
   assert.throws(() => ops.removePage(doc, 0));
 });
 
-await test('gabung dan sisip', async () => {
+await test('merge and insert', async () => {
   const merged = await ops.mergeAll([await makePdf(2, 'A'), await makePdf(3, 'B')]);
   assert.equal(merged.getPageCount(), 5);
   const n = await ops.insertDocument(merged, await makePdf(1, 'C'), 1);
@@ -77,19 +82,19 @@ await test('gabung dan sisip', async () => {
   assert.equal(merged.getPageCount(), 6);
 });
 
-await test('ekstrak halaman', async () => {
+await test('extract pages', async () => {
   const doc = await ops.load(await makePdf(5, 'A'));
   const out = await ops.extractPages(doc, parsePageRange('2-4', 5));
   assert.equal(out.getPageCount(), 3);
 });
 
-await test('ratakan anotasi (semua jenis, semua putaran)', async () => {
+await test('flatten annotations (all types, all rotations)', async () => {
   const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
   const bytes = await makePdf(4, 'A');
   const annots = [0, 90, 180, 270].map((rot) => [
     { type: 'highlight', x: 10, y: 10, w: 100, h: 20, color: '#ffd54a' },
     { type: 'ink', points: [[10, 10], [50, 60], [90, 20]], color: '#1e3a8a', width: 2 },
-    { type: 'text', x: 50, y: 300, text: 'Hai dunia\nbaris dua — ✓', size: 12, color: '#111111', rot },
+    { type: 'text', x: 50, y: 300, text: 'Hello world\nline two — ✓', size: 12, color: '#111111', rot },
     { type: 'image', x: 50, y: 200, w: 80, h: 30, dataUrl: png1x1, rot },
   ]);
   const out = await ops.buildOutput(bytes, annots);
@@ -98,7 +103,7 @@ await test('ratakan anotasi (semua jenis, semua putaran)', async () => {
   assert.ok(out.length > bytes.length);
 });
 
-await test('isi borang', async () => {
+await test('fill form fields', async () => {
   const doc = await ops.load(await makeForm());
   const fields = ops.listFormFields(doc);
   assert.deepEqual(fields.map((f) => f.type), ['text', 'checkbox']);
@@ -110,4 +115,24 @@ await test('isi borang', async () => {
   assert.equal(f2[1].value, true);
 });
 
-console.log(`\n${passed} ujian lulus`);
+await test('encrypt with password and open again', async () => {
+  const bytes = await makePdf(2, 'A');
+  const out = await ops.buildOutput(bytes, [[], []], { userPassword: 'secret123', permissions: { printing: 'highResolution', copying: false } });
+  const locked = await ops.load(out);
+  assert.equal(locked.isEncrypted, true);
+  assert.equal(await ops.tryEmptyPassword(out), null);
+  await assert.rejects(() => ops.load(out, 'wrong'));
+  const open = await ops.load(out, 'secret123');
+  assert.equal(open.getPageCount(), 2);
+  const plain = await ops.load(await open.save());
+  assert.equal(plain.isEncrypted, false);
+});
+
+await test('insert blank page', async () => {
+  const doc = await ops.load(await makePdf(2, 'A'));
+  ops.insertBlankPage(doc, 1);
+  assert.equal(doc.getPageCount(), 3);
+  assert.equal(doc.getPage(1).getWidth(), 300);
+});
+
+console.log(`\n${passed} tests passed`);

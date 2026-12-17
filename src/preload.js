@@ -1,4 +1,4 @@
-// Jambatan selamat antara proses utama dan antara muka.
+// Safe bridge between the main process and the UI.
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('api', {
   saveDialog: (opts) => ipcRenderer.invoke('save-dialog', opts),
   writeFile: (filePath, data) => ipcRenderer.invoke('write-file', { filePath, data }),
   confirm: (opts) => ipcRenderer.invoke('confirm', opts),
+  certOpen: () => ipcRenderer.invoke('cert-open'),
+  certInfo: (p12, password) => ipcRenderer.invoke('cert-info', { p12, password }),
+  certCreate: (opts) => ipcRenderer.invoke('cert-create', opts),
+  signPdf: (pdf, options) => ipcRenderer.invoke('sign-pdf', { pdf, options }),
   takePendingPaths: () => ipcRenderer.invoke('take-pending-paths'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   setTitle: (t) => ipcRenderer.send('set-title', t),

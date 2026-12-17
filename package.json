@@ -1,8 +1,8 @@
 {
   "name": "helaian-pdf",
   "productName": "Helaian PDF",
-  "version": "0.1.0",
-  "description": "Aplikasi PDF desktop: lihat, anotasi, tandatangan, gabung, pisah dan putar halaman.",
+  "version": "0.2.0",
+  "description": "Desktop PDF app: view, annotate, sign, stamp, merge, organize, protect and digitally sign PDFs.",
   "main": "src/main.js",
   "author": "Fahmi",
   "license": "MIT",
@@ -16,10 +16,6 @@
     "productName": "Helaian PDF",
     "files": [
       "src/**/*",
-      "node_modules/pdfjs-dist/build/**/*",
-      "node_modules/pdfjs-dist/cmaps/**/*",
-      "node_modules/pdfjs-dist/standard_fonts/**/*",
-      "node_modules/pdf-lib/dist/**/*",
       "package.json"
     ],
     "fileAssociations": [
@@ -40,8 +36,13 @@
     }
   },
   "dependencies": {
+    "@cantoo/pdf-lib": "^2.11.1",
+    "@signpdf/placeholder-pdf-lib": "^4.1.0",
+    "@signpdf/signer-p12": "^4.1.0",
+    "@signpdf/signpdf": "^4.1.0",
+    "node-forge": "^1.4.5",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^5.7.284"
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "electron": "^45.8.0",

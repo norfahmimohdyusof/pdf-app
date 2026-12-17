@@ -1,6 +1,6 @@
-// Antara muka utama Helaian PDF.
+// Helaian PDF — main UI.
 import * as pdfjsLib from '../../node_modules/pdfjs-dist/build/pdf.mjs';
-import * as PDFLib from '../../node_modules/pdf-lib/dist/pdf-lib.esm.js';
+import * as PDFLib from '../../node_modules/@cantoo/pdf-lib/dist/pdf-lib.esm.js';
 import { createOps, parsePageRange } from './pdf-ops.mjs';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../../node_modules/pdfjs-dist/build/pdf.worker.mjs', import.meta.url).href;
@@ -18,16 +18,17 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 
 const TOOL_COLORS = { highlight: '#ffd54a', text: '#111111', ink: '#1e3a8a' };
 const SIG_KEY = 'helaian.signature';
+const STAMPS_KEY = 'helaian.customStamps';
 let nextPageId = 1;
 
 const state = {
   filePath: null,
   fileName: '',
   dirty: false,
-  doc: null, // PDFDocument (pdf-lib) — sumber kebenaran untuk struktur
-  bytes: null, // bait semasa dokumen (tanpa anotasi)
-  pages: [], // [{ id, annots: [] }] selari dengan halaman dokumen
-  pdf: null, // dokumen pdf.js untuk paparan
+  doc: null, // PDFDocument (pdf-lib) — source of truth for structure
+  bytes: null, // current document bytes (without annotations)
+  pages: [], // [{ id, annots: [] }] parallel to the document pages
+  pdf: null, // pdf.js document used for rendering
   views: [], // [{ page, el, canvas, overlay, viewport, rendered, task }]
   scale: 1,
   zoomMode: 'fit',
@@ -36,18 +37,22 @@ const state = {
   selected: null, // { page, index }
   history: [],
   search: { query: '', hits: [], pos: -1 },
+  security: null, // { userPassword, ownerPassword, permissions } applied on save
+  stamp: null, // { dataUrl, width } chosen stamp
+  digitalId: null, // { name, data } selected .p12 for this session
+  pendingDigitalSign: null,
 };
 
 window.__isDirty = () => state.dirty;
 
-// ---------- Utiliti ----------
+// ---------- Helpers ----------
 let toastTimer = null;
 function toast(msg, isError = false) {
   const t = $('#toast');
   t.textContent = msg;
   t.className = isError ? 'error' : '';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), isError ? 6000 : 2800);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), isError ? 6000 : 3200);
 }
 function setStatus(msg) {
   $('#status').textContent = msg || '';
@@ -57,13 +62,15 @@ async function guard(fn) {
     await fn();
   } catch (err) {
     console.error(err);
-    toast(err && err.message ? err.message : String(err), true);
+    const msg = err && err.message ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err);
+    toast(msg, true);
   }
 }
 function updateTitle() {
-  const name = state.fileName || 'Tiada dokumen';
+  const name = state.fileName || 'No document';
   api.setTitle(`${state.dirty ? '• ' : ''}${name} — Helaian PDF`);
-  $('#fileName').textContent = state.doc ? `${state.fileName}${state.dirty ? ' (belum disimpan)' : ''}` : '';
+  $('#fileName').textContent = state.doc ? `${state.fileName}${state.dirty ? ' (unsaved)' : ''}` : '';
+  $('#secBadge').classList.toggle('hidden', !(state.doc && state.security));
 }
 function markDirty() {
   state.dirty = true;
@@ -76,10 +83,28 @@ function updateEnabled() {
   $('#welcome').classList.toggle('hidden', has);
 }
 function baseName(name) {
-  return (name || 'dokumen').replace(/\.pdf$/i, '');
+  return (name || 'document').replace(/\.pdf$/i, '');
+}
+function annotsList() {
+  return state.pages.map((p) => p.annots);
+}
+function newPageEntries(n) {
+  return Array.from({ length: n }, () => ({ id: nextPageId++, annots: [] }));
 }
 
-// ---------- Sejarah (buat asal) ----------
+// ---------- Modals ----------
+function openModal(id) {
+  $(id).classList.remove('hidden');
+}
+function closeModal(id) {
+  $(id).classList.add('hidden');
+}
+function anyModalOpen() {
+  return $$('.modal').some((m) => !m.classList.contains('hidden'));
+}
+$$('[data-modal-cancel]').forEach((b) => b.addEventListener('click', () => b.closest('.modal').classList.add('hidden')));
+
+// ---------- Undo ----------
 function pushHistory() {
   state.history.push({ bytes: state.bytes, pages: structuredClone(state.pages) });
   if (state.history.length > 40) state.history.shift();
@@ -91,7 +116,7 @@ async function undo() {
     return;
   }
   const h = state.history.pop();
-  if (!h) return toast('Tiada lagi untuk dibuat asal.');
+  if (!h) return toast('Nothing to undo.');
   state.selected = null;
   const structural = h.bytes !== state.bytes;
   state.pages = h.pages;
@@ -105,48 +130,116 @@ async function undo() {
   markDirty();
 }
 
-// ---------- Memuat dokumen ----------
+// ---------- Opening documents ----------
 async function confirmDiscard() {
   if (!state.dirty) return true;
-  const r = await api.confirm({ message: 'Ada perubahan yang belum disimpan.', detail: 'Buang perubahan dan teruskan?', buttons: ['Buang perubahan', 'Batal'] });
+  const r = await api.confirm({ message: 'You have unsaved changes.', detail: 'Discard them and continue?', buttons: ['Discard changes', 'Cancel'] });
   return r === 0;
 }
 
-async function loadDocument(bytes, filePath, fileName, dirty = false) {
+/** Ask for a password until it opens the file or the user cancels. Resolves to { doc, password } or null. */
+function askPassword(fileName, bytes) {
+  return new Promise((resolve) => {
+    const input = $('#pwOpenInput');
+    $('#pwOpenName').textContent = `"${fileName}" is password protected.`;
+    $('#pwOpenError').classList.add('hidden');
+    input.value = '';
+    openModal('#pwOpenModal');
+    setTimeout(() => input.focus(), 0);
+    const done = (doc, pw) => {
+      closeModal('#pwOpenModal');
+      $('#pwOpenGo').onclick = null;
+      $('#pwOpenCancel').onclick = null;
+      input.onkeydown = null;
+      resolve(doc ? { doc, password: pw } : null);
+    };
+    const tryOpen = async () => {
+      try {
+        const doc = await ops.load(bytes, input.value);
+        done(doc, input.value);
+      } catch {
+        $('#pwOpenError').classList.remove('hidden');
+        input.select();
+      }
+    };
+    $('#pwOpenGo').onclick = tryOpen;
+    $('#pwOpenCancel').onclick = () => done(null);
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') tryOpen();
+      if (e.key === 'Escape') done(null);
+    };
+  });
+}
+
+/**
+ * Turn raw file bytes into an editable, unencrypted document.
+ * Returns { doc, bytes, security } or null if the user cancelled.
+ */
+async function decryptIfNeeded(bytes, fileName) {
   const doc = await ops.load(bytes);
-  state.doc = doc;
-  state.bytes = bytes;
+  if (!doc.isEncrypted) return { doc, bytes, security: null };
+  let open = await ops.tryEmptyPassword(bytes);
+  let password = '';
+  if (!open) {
+    const res = await askPassword(fileName, bytes);
+    if (!res) return null;
+    open = res.doc;
+    password = res.password;
+  }
+  const plain = await open.save();
+  return { doc: await ops.load(plain), bytes: plain, security: password ? { userPassword: password, ownerPassword: password } : null };
+}
+
+async function loadDocument(bytes, filePath, fileName, { dirty = false } = {}) {
+  const opened = await decryptIfNeeded(bytes, fileName);
+  if (!opened) return false;
+  state.doc = opened.doc;
+  state.bytes = opened.bytes;
+  state.security = opened.security;
   state.filePath = filePath;
   state.fileName = fileName;
-  state.pages = doc.getPages().map(() => ({ id: nextPageId++, annots: [] }));
+  state.pages = newPageEntries(opened.doc.getPageCount());
   state.history = [];
   state.selected = null;
   state.current = 0;
   state.search = { query: '', hits: [], pos: -1 };
   $('#search').value = '';
   state.dirty = dirty;
+  closeOrganizer();
   await refresh({ resetScroll: true });
   updateTitle();
+  if (opened.security) toast('Opened with password. It will be saved with the same password (change it under Protect).');
+  return true;
 }
 
-async function openFiles(files, { merge = false } = {}) {
+async function openFiles(files) {
   if (!files.length) return;
   if (!(await confirmDiscard())) return;
-  if (files.length === 1 && !merge) {
-    await loadDocument(files[0].data, files[0].path, files[0].name);
-    toast(`Dibuka: ${files[0].name}`);
+  if (files.length === 1) {
+    if (await loadDocument(files[0].data, files[0].path, files[0].name)) toast(`Opened ${files[0].name}`);
   } else {
-    const merged = await ops.mergeAll(files.map((f) => f.data));
-    const bytes = await merged.save();
-    await loadDocument(bytes, null, 'Gabungan.pdf', true);
-    toast(`${files.length} fail digabungkan menjadi ${merged.getPageCount()} halaman.`);
+    await mergeFiles(files);
   }
+}
+
+async function mergeFiles(files) {
+  const plain = [];
+  for (const f of files) {
+    const opened = await decryptIfNeeded(f.data, f.name);
+    if (!opened) return;
+    plain.push(opened.bytes);
+  }
+  const merged = await ops.mergeAll(plain);
+  const bytes = await merged.save();
+  await loadDocument(bytes, null, 'Merged.pdf', { dirty: true });
+  toast(`Merged ${files.length} files into ${merged.getPageCount()} pages. Remember to save.`);
 }
 
 async function closeDocument() {
   if (!(await confirmDiscard())) return;
-  if (state.pdf) state.pdf.destroy();
-  Object.assign(state, { doc: null, bytes: null, pdf: null, pages: [], views: [], filePath: null, fileName: '', dirty: false, history: [], selected: null });
+  if (state.pdf) state.pdf.loadingTask.destroy();
+  Object.assign(state, { doc: null, bytes: null, pdf: null, pages: [], views: [], filePath: null, fileName: '', dirty: false, history: [], selected: null, security: null });
+  closeOrganizer();
   $('#pages').innerHTML = '';
   $('#thumbs').innerHTML = '';
   $('#formPanel').innerHTML = '';
@@ -154,35 +247,31 @@ async function closeDocument() {
   updateTitle();
 }
 
-/** Simpan perubahan struktur dalam state.doc ke state.bytes dan papar semula. */
+/** Persist structural changes in state.doc into state.bytes and re-render. */
 async function commitDoc() {
   state.bytes = await state.doc.save();
   markDirty();
   await refresh();
 }
 
-// ---------- Paparan halaman ----------
+// ---------- Page rendering ----------
 const pageObserver = new IntersectionObserver(
   (entries) => {
-    for (const e of entries) {
-      if (!e.isIntersecting) continue;
-      const i = Number(e.target.dataset.index);
-      renderPage(i);
-    }
+    for (const e of entries) if (e.isIntersecting) renderPage(Number(e.target.dataset.index));
   },
   { root: $('#viewer'), rootMargin: '600px 0px' }
 );
 const thumbObserver = new IntersectionObserver(
   (entries) => {
-    for (const e of entries) if (e.isIntersecting) renderThumb(Number(e.target.dataset.index));
+    for (const e of entries) if (e.isIntersecting) renderThumbInto(e.target);
   },
   { root: $('#thumbs'), rootMargin: '300px 0px' }
 );
 
 async function refresh({ resetScroll = false } = {}) {
   const viewer = $('#viewer');
-  const keepPage = Math.min(state.current, state.pages.length - 1);
-  if (state.pdf) state.pdf.destroy();
+  const keepPage = Math.max(0, Math.min(state.current, state.pages.length - 1));
+  if (state.pdf) state.pdf.loadingTask.destroy();
   state.pdf = await pdfjsLib.getDocument({ ...PDFJS_OPTS, data: state.bytes.slice() }).promise;
   const pdfPages = [];
   for (let i = 1; i <= state.pdf.numPages; i++) pdfPages.push(await state.pdf.getPage(i));
@@ -217,11 +306,12 @@ async function refresh({ resetScroll = false } = {}) {
   if (resetScroll) viewer.scrollTop = 0;
   else scrollToPage(keepPage, false);
   setCurrent(resetScroll ? 0 : keepPage);
+  if (isOrganizing()) buildOrganizer();
 }
 
 function fitScale(pages) {
   const maxW = Math.max(...pages.map((p) => p.getViewport({ scale: 1 }).width));
-  const avail = $('#viewer').clientWidth - 60;
+  const avail = ($('#viewer').clientWidth || 900) - 60;
   return Math.max(0.25, Math.min(4, avail / maxW));
 }
 
@@ -302,9 +392,7 @@ function setCurrent(i) {
   const cur = $(`.thumb[data-index="${i}"]`);
   if (cur) {
     const panel = $('#thumbs');
-    if (cur.offsetTop < panel.scrollTop || cur.offsetTop + cur.offsetHeight > panel.scrollTop + panel.clientHeight) {
-      panel.scrollTop = cur.offsetTop - 10;
-    }
+    if (cur.offsetTop < panel.scrollTop || cur.offsetTop + cur.offsetHeight > panel.scrollTop + panel.clientHeight) panel.scrollTop = cur.offsetTop - 10;
   }
 }
 $('#viewer').addEventListener('scroll', () => {
@@ -319,8 +407,29 @@ $('#viewer').addEventListener('scroll', () => {
   if (idx !== state.current) setCurrent(idx);
 });
 
-// ---------- Gambar kecil (thumbnail) ----------
+// ---------- Thumbnails (sidebar) ----------
 let dragFrom = null;
+function makeThumbCanvas(view, box) {
+  const vp = view.page.getViewport({ scale: 1 });
+  const s = box / Math.max(vp.width, vp.height);
+  const c = document.createElement('canvas');
+  c.width = Math.floor(vp.width * s);
+  c.height = Math.floor(vp.height * s);
+  return c;
+}
+async function renderThumbInto(el) {
+  const v = state.views[Number(el.dataset.index)];
+  if (!v || el.dataset.done) return;
+  el.dataset.done = '1';
+  const c = el.querySelector('canvas');
+  const vp1 = v.page.getViewport({ scale: 1 });
+  const vp = v.page.getViewport({ scale: c.width / vp1.width });
+  try {
+    await v.page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  } catch {
+    delete el.dataset.done;
+  }
+}
 function buildThumbs() {
   const panel = $('#thumbs');
   panel.innerHTML = '';
@@ -329,15 +438,10 @@ function buildThumbs() {
     t.className = 'thumb';
     t.dataset.index = i;
     t.draggable = true;
-    const vp = v.page.getViewport({ scale: 1 });
-    const s = 130 / Math.max(vp.width, vp.height);
-    const c = document.createElement('canvas');
-    c.width = Math.floor(vp.width * s);
-    c.height = Math.floor(vp.height * s);
     const num = document.createElement('div');
     num.className = 'num';
     num.textContent = i + 1;
-    t.append(c, num);
+    t.append(makeThumbCanvas(v, 130), num);
     t.addEventListener('click', () => {
       setCurrent(i);
       scrollToPage(i);
@@ -366,34 +470,24 @@ function buildThumbs() {
     thumbObserver.observe(t);
   });
 }
-async function renderThumb(i) {
-  const t = $(`.thumb[data-index="${i}"]`);
-  const v = state.views[i];
-  if (!t || !v || t.dataset.done) return;
-  t.dataset.done = '1';
-  const c = t.querySelector('canvas');
-  const vp1 = v.page.getViewport({ scale: 1 });
-  const vp = v.page.getViewport({ scale: c.width / vp1.width });
-  try {
-    await v.page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp }).promise;
-  } catch {
-    delete t.dataset.done;
-  }
-}
 
-// ---------- Operasi halaman ----------
-async function rotateCurrent(delta) {
+// ---------- Page operations ----------
+async function rotatePages(indices, delta) {
   pushHistory();
-  ops.rotatePage(state.doc, state.current, delta);
+  indices.forEach((i) => ops.rotatePage(state.doc, i, delta));
   await commitDoc();
 }
-async function deleteCurrent() {
-  if (state.pages.length <= 1) return toast('Dokumen mesti ada sekurang-kurangnya satu halaman.', true);
-  const r = await api.confirm({ message: `Padam halaman ${state.current + 1}?`, buttons: ['Padam', 'Batal'] });
+async function deletePages(indices) {
+  const uniq = [...new Set(indices)].sort((a, b) => b - a);
+  if (uniq.length >= state.pages.length) return toast('A document must keep at least one page.', true);
+  const label = uniq.length === 1 ? `page ${uniq[0] + 1}` : `${uniq.length} pages`;
+  const r = await api.confirm({ message: `Delete ${label}?`, buttons: ['Delete', 'Cancel'] });
   if (r !== 0) return;
   pushHistory();
-  ops.removePage(state.doc, state.current);
-  state.pages.splice(state.current, 1);
+  uniq.forEach((i) => {
+    ops.removePage(state.doc, i);
+    state.pages.splice(i, 1);
+  });
   state.selected = null;
   await commitDoc();
 }
@@ -405,31 +499,55 @@ async function movePage(from, to) {
   state.current = to;
   state.selected = null;
   await commitDoc();
-  toast(`Halaman ${from + 1} dialih ke kedudukan ${to + 1}.`);
+  toast(`Moved page ${from + 1} to position ${to + 1}.`);
 }
-async function insertPdf() {
-  const files = await api.openDialog({ multi: true, title: 'Pilih PDF untuk digabungkan' });
-  if (!files.length) return;
+async function insertBlank(at) {
   pushHistory();
-  let at = state.current + 1;
-  let total = 0;
+  ops.insertBlankPage(state.doc, at);
+  state.pages.splice(at, 0, ...newPageEntries(1));
+  await commitDoc();
+  toast(`Blank page inserted as page ${at + 1}.`);
+}
+async function insertPdfAt(at) {
+  const files = await api.openDialog({ multi: true, title: 'Choose PDFs to insert' });
+  if (!files.length) return;
+  const plain = [];
   for (const f of files) {
-    const n = await ops.insertDocument(state.doc, f.data, at);
-    state.pages.splice(at, 0, ...Array.from({ length: n }, () => ({ id: nextPageId++, annots: [] })));
-    at += n;
+    const opened = await decryptIfNeeded(f.data, f.name);
+    if (!opened) return;
+    plain.push(opened.bytes);
+  }
+  pushHistory();
+  let pos = at;
+  let total = 0;
+  for (const bytes of plain) {
+    const n = await ops.insertDocument(state.doc, bytes, pos);
+    state.pages.splice(pos, 0, ...newPageEntries(n));
+    pos += n;
     total += n;
   }
   await commitDoc();
-  toast(`${total} halaman disisipkan selepas halaman ${state.current + 1}.`);
+  toast(`Inserted ${total} page${total === 1 ? '' : 's'} at position ${at + 1}.`);
 }
 
-function openModal(id) {
-  $(id).classList.remove('hidden');
+async function saveExtracted(indices, { split = false } = {}) {
+  const full = await ops.load(await ops.buildOutput(state.bytes, annotsList()));
+  const target = await api.saveDialog({ defaultName: `${baseName(state.fileName)}-extract.pdf` });
+  if (!target) return false;
+  if (split) {
+    const base = target.replace(/\.pdf$/i, '');
+    for (const i of indices) {
+      const out = await ops.extractPages(full, [i]);
+      await api.writeFile(`${base}-p${i + 1}.pdf`, await out.save());
+    }
+    toast(`Saved ${indices.length} files (${base}-pN.pdf).`);
+  } else {
+    const out = await ops.extractPages(full, indices);
+    await api.writeFile(target, await out.save());
+    toast(`Extracted ${indices.length} page${indices.length === 1 ? '' : 's'}.`);
+  }
+  return true;
 }
-function closeModal(id) {
-  $(id).classList.add('hidden');
-}
-$$('[data-modal-cancel]').forEach((b) => b.addEventListener('click', () => b.closest('.modal').classList.add('hidden')));
 
 function openExtract() {
   $('#extractRange').value = String(state.current + 1);
@@ -441,25 +559,10 @@ function openExtract() {
 }
 async function doExtract() {
   const indices = parsePageRange($('#extractRange').value, state.pages.length);
-  const split = $('#extractSplit').checked;
   const remove = $('#extractRemove').checked;
-  if (remove && indices.length >= state.pages.length) throw new Error('Tidak boleh buang semua halaman dari dokumen semasa.');
-  const full = await ops.load(await ops.buildOutput(state.bytes, state.pages.map((p) => p.annots)));
-  const target = await api.saveDialog({ defaultName: `${baseName(state.fileName)}-ekstrak.pdf` });
-  if (!target) return;
+  if (remove && new Set(indices).size >= state.pages.length) throw new Error('You cannot remove every page from the current document.');
   closeModal('#extractModal');
-  if (split) {
-    const base = target.replace(/\.pdf$/i, '');
-    for (const i of indices) {
-      const out = await ops.extractPages(full, [i]);
-      await api.writeFile(`${base}-hal${i + 1}.pdf`, await out.save());
-    }
-    toast(`${indices.length} fail disimpan (${base}-halN.pdf).`);
-  } else {
-    const out = await ops.extractPages(full, indices);
-    await api.writeFile(target, await out.save());
-    toast(`${indices.length} halaman diekstrak.`);
-  }
+  if (!(await saveExtracted(indices, { split: $('#extractSplit').checked }))) return;
   if (remove) {
     pushHistory();
     [...new Set(indices)].sort((a, b) => b - a).forEach((i) => {
@@ -473,27 +576,264 @@ async function doExtract() {
 $('#extractGo').addEventListener('click', () => guard(doExtract));
 $('#extractRange').addEventListener('keydown', (e) => e.key === 'Enter' && guard(doExtract));
 
-// ---------- Simpan ----------
+// ---------- Organize pages ----------
+const org = { selected: new Set(), anchor: null, dragFrom: null };
+const orgObserver = new IntersectionObserver(
+  (entries) => {
+    for (const e of entries) if (e.isIntersecting) renderThumbInto(e.target);
+  },
+  { root: $('#orgGrid'), rootMargin: '400px 0px' }
+);
+function isOrganizing() {
+  return document.body.classList.contains('organizing');
+}
+function openOrganizer() {
+  if (!state.doc) return;
+  commitActiveEditor();
+  document.body.classList.add('organizing');
+  $('#organizer').classList.remove('hidden');
+  org.selected = new Set([state.current]);
+  org.anchor = state.current;
+  buildOrganizer();
+}
+function closeOrganizer() {
+  if (!isOrganizing()) return;
+  document.body.classList.remove('organizing');
+  $('#organizer').classList.add('hidden');
+  if (state.views.length) setTimeout(() => scrollToPage(state.current, false), 0);
+}
+function orgSelection() {
+  return [...org.selected].filter((i) => i < state.pages.length).sort((a, b) => a - b);
+}
+function updateOrgBar() {
+  const n = orgSelection().length;
+  $('#orgCount').textContent = `${state.pages.length} pages · ${n} selected`;
+  $$('[data-org]').forEach((b) => {
+    if (['rotateLeft', 'rotateRight', 'delete', 'extract'].includes(b.dataset.org)) b.disabled = n === 0;
+  });
+}
+function buildOrganizer() {
+  const grid = $('#orgGrid');
+  orgObserver.disconnect();
+  grid.innerHTML = '';
+  state.views.forEach((v, i) => {
+    const card = document.createElement('div');
+    card.className = `org-card${org.selected.has(i) ? ' selected' : ''}`;
+    card.dataset.index = i;
+    card.draggable = true;
+    const num = document.createElement('div');
+    num.className = 'num';
+    num.textContent = `${i + 1}`;
+    card.append(makeThumbCanvas(v, 160), num);
+    card.addEventListener('click', (e) => {
+      if (e.shiftKey && org.anchor !== null) {
+        const [a, b] = [Math.min(org.anchor, i), Math.max(org.anchor, i)];
+        if (!e.ctrlKey && !e.metaKey) org.selected.clear();
+        for (let k = a; k <= b; k++) org.selected.add(k);
+      } else if (e.ctrlKey || e.metaKey) {
+        if (org.selected.has(i)) org.selected.delete(i);
+        else org.selected.add(i);
+        org.anchor = i;
+      } else {
+        org.selected = new Set([i]);
+        org.anchor = i;
+      }
+      $$('.org-card').forEach((c) => c.classList.toggle('selected', org.selected.has(Number(c.dataset.index))));
+      updateOrgBar();
+    });
+    card.addEventListener('dblclick', () => {
+      state.current = i;
+      closeOrganizer();
+      setCurrent(i);
+    });
+    card.addEventListener('dragstart', (e) => {
+      org.dragFrom = i;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/x-page', String(i));
+    });
+    card.addEventListener('dragover', (e) => {
+      if (org.dragFrom === null) return;
+      e.preventDefault();
+      const r = card.getBoundingClientRect();
+      const after = e.clientX > r.left + r.width / 2;
+      card.classList.toggle('drop-after', after);
+      card.classList.toggle('drop-before', !after);
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drop-before', 'drop-after'));
+    card.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const after = card.classList.contains('drop-after');
+      card.classList.remove('drop-before', 'drop-after');
+      const from = org.dragFrom;
+      org.dragFrom = null;
+      if (from === null) return;
+      let to = after ? i + 1 : i;
+      if (from < to) to -= 1;
+      if (from === to) return;
+      guard(async () => {
+        org.selected = new Set([to]);
+        org.anchor = to;
+        await movePage(from, to);
+      });
+    });
+    card.addEventListener('dragend', () => (org.dragFrom = null));
+    grid.append(card);
+    orgObserver.observe(card);
+  });
+  updateOrgBar();
+}
+const orgActions = {
+  rotateLeft: () => rotatePages(orgSelection(), -90),
+  rotateRight: () => rotatePages(orgSelection(), 90),
+  delete: async () => {
+    const before = state.pages.length;
+    await deletePages(orgSelection());
+    if (state.pages.length !== before) {
+      org.selected.clear();
+      buildOrganizer();
+    }
+  },
+  extract: () => saveExtracted(orgSelection()),
+  blank: () => {
+    const sel = orgSelection();
+    return insertBlank(sel.length ? sel[sel.length - 1] + 1 : state.pages.length);
+  },
+  insert: () => {
+    const sel = orgSelection();
+    return insertPdfAt(sel.length ? sel[sel.length - 1] + 1 : state.pages.length);
+  },
+  done: async () => closeOrganizer(),
+};
+$$('[data-org]').forEach((b) => b.addEventListener('click', () => guard(orgActions[b.dataset.org])));
+
+// ---------- Merge dialog ----------
+let mergeQueue = [];
+function renderMergeList() {
+  const list = $('#mergeList');
+  list.innerHTML = '';
+  if (!mergeQueue.length) list.innerHTML = '<li class="empty">No files yet. Click "Add files…".</li>';
+  mergeQueue.forEach((f, i) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = `${i + 1}. ${f.name}`;
+    name.title = f.path;
+    const up = Object.assign(document.createElement('button'), { textContent: '↑', title: 'Move up', disabled: i === 0 });
+    const down = Object.assign(document.createElement('button'), { textContent: '↓', title: 'Move down', disabled: i === mergeQueue.length - 1 });
+    const rm = Object.assign(document.createElement('button'), { textContent: '✕', title: 'Remove' });
+    up.onclick = () => {
+      [mergeQueue[i - 1], mergeQueue[i]] = [mergeQueue[i], mergeQueue[i - 1]];
+      renderMergeList();
+    };
+    down.onclick = () => {
+      [mergeQueue[i + 1], mergeQueue[i]] = [mergeQueue[i], mergeQueue[i + 1]];
+      renderMergeList();
+    };
+    rm.onclick = () => {
+      mergeQueue.splice(i, 1);
+      renderMergeList();
+    };
+    li.append(name, up, down, rm);
+    list.append(li);
+  });
+  $('#mergeGo').disabled = mergeQueue.length < 2;
+}
+async function openMergeDialog() {
+  mergeQueue = [];
+  renderMergeList();
+  openModal('#mergeModal');
+  await addMergeFiles();
+}
+async function addMergeFiles() {
+  const files = await api.openDialog({ multi: true, title: 'Choose PDFs to merge' });
+  mergeQueue.push(...files);
+  renderMergeList();
+}
+$('#mergeAdd').addEventListener('click', () => guard(addMergeFiles));
+$('#mergeGo').addEventListener('click', () =>
+  guard(async () => {
+    if (mergeQueue.length < 2) return;
+    if (!(await confirmDiscard())) return;
+    closeModal('#mergeModal');
+    await mergeFiles(mergeQueue);
+  })
+);
+
+// ---------- Saving ----------
 async function save(asNew = false) {
   if (!state.doc) return;
   commitActiveEditor();
   let target = state.filePath;
   if (asNew || !target) {
-    target = await api.saveDialog({ defaultName: state.fileName || 'dokumen.pdf' });
+    target = await api.saveDialog({ defaultName: state.fileName || 'document.pdf' });
     if (!target) return;
   }
-  setStatus('Menyimpan…');
-  const out = await ops.buildOutput(state.bytes, state.pages.map((p) => p.annots));
+  setStatus('Saving…');
+  const out = await ops.buildOutput(state.bytes, annotsList(), state.security);
   await api.writeFile(target, out);
   state.filePath = target;
   state.fileName = target.split(/[\\/]/).pop();
   state.dirty = false;
   updateTitle();
   setStatus('');
-  toast('Disimpan.');
+  toast(state.security ? 'Saved with password protection.' : 'Saved.');
 }
 
-// ---------- Anotasi ----------
+// ---------- Password protection ----------
+function openProtect() {
+  const s = state.security;
+  $('#pwUser').value = s ? s.userPassword : '';
+  $('#pwUser2').value = s ? s.userPassword : '';
+  const restricted = !!(s && s.permissions);
+  $('#pwRestrict').checked = restricted;
+  $('#pwRestrictBox').classList.toggle('hidden', !restricted);
+  $('#pwOwner').value = s && s.ownerPassword !== s.userPassword ? s.ownerPassword : '';
+  const p = (s && s.permissions) || {};
+  $('#permPrint').checked = restricted ? !!p.printing : true;
+  $('#permCopy').checked = restricted ? !!p.copying : false;
+  $('#permEdit').checked = restricted ? !!p.modifying : false;
+  $('#pwRemove').classList.toggle('hidden', !s);
+  openModal('#protectModal');
+  setTimeout(() => $('#pwUser').focus(), 0);
+}
+$('#pwRestrict').addEventListener('change', (e) => $('#pwRestrictBox').classList.toggle('hidden', !e.target.checked));
+$('#pwApply').addEventListener('click', () =>
+  guard(async () => {
+    const pw = $('#pwUser').value;
+    if (pw.length < 4) throw new Error('Use a password of at least 4 characters.');
+    if (pw !== $('#pwUser2').value) throw new Error('The passwords do not match.');
+    const security = { userPassword: pw, ownerPassword: pw, permissions: null };
+    if ($('#pwRestrict').checked) {
+      const owner = $('#pwOwner').value;
+      if (owner.length < 4) throw new Error('Enter a permissions password of at least 4 characters.');
+      if (owner === pw) throw new Error('The permissions password must differ from the open password.');
+      const edit = $('#permEdit').checked;
+      security.ownerPassword = owner;
+      security.permissions = {
+        printing: $('#permPrint').checked ? 'highResolution' : false,
+        copying: $('#permCopy').checked,
+        modifying: edit,
+        annotating: edit,
+        fillingForms: edit,
+        documentAssembly: edit,
+        contentAccessibility: true,
+      };
+    }
+    state.security = security;
+    closeModal('#protectModal');
+    markDirty();
+    toast('Password protection will be applied when you save (Ctrl+S).');
+  })
+);
+$('#pwRemove').addEventListener('click', () => {
+  state.security = null;
+  closeModal('#protectModal');
+  markDirty();
+  toast('Protection removed. Save to write an unprotected file.');
+});
+
+// ---------- Annotations ----------
 function pageRotation(i) {
   return state.views[i].viewport.rotation || 0;
 }
@@ -517,12 +857,12 @@ function renderOverlay(i) {
   if (!view) return;
   const ov = view.overlay;
   ov.querySelectorAll('.annot, .search-hit').forEach((n) => n.remove());
-  const annots = state.pages[i].annots;
   const rot = pageRotation(i);
-  annots.forEach((a, idx) => {
+  state.pages[i].annots.forEach((a, idx) => {
     let el;
     if (a.type === 'highlight') {
-      const [x1, y1, x2, y2] = view.viewport.convertToViewportRectangle([a.x, a.y, a.x + a.w, a.y + a.h]);
+      const [x1, y1] = toView(i, a.x, a.y);
+      const [x2, y2] = toView(i, a.x + a.w, a.y + a.h);
       el = document.createElement('div');
       el.className = 'annot hl';
       Object.assign(el.style, { left: `${Math.min(x1, x2)}px`, top: `${Math.min(y1, y2)}px`, width: `${Math.abs(x2 - x1)}px`, height: `${Math.abs(y2 - y1)}px`, background: a.color });
@@ -562,7 +902,7 @@ function renderOverlay(i) {
         const del = document.createElement('button');
         del.className = 'del-btn';
         del.textContent = '×';
-        del.title = 'Padam anotasi (Delete)';
+        del.title = 'Delete (Del)';
         del.addEventListener('pointerdown', (e) => {
           e.stopPropagation();
           deleteSelected();
@@ -611,6 +951,8 @@ function setTool(tool) {
   if (TOOL_COLORS[tool]) $('#color').value = TOOL_COLORS[tool];
   if (tool !== 'select' && state.selected) select(null);
   if (tool === 'signature' && !localStorage.getItem(SIG_KEY)) openSignatureModal();
+  if (tool === 'stamp') openStampModal();
+  if (tool === 'dsign') toast('Click on the page where the signature box should go.');
 }
 $('#color').addEventListener('input', (e) => {
   if (TOOL_COLORS[state.tool]) TOOL_COLORS[state.tool] = e.target.value;
@@ -626,7 +968,7 @@ $('#color').addEventListener('input', (e) => {
   }
 });
 
-// Interaksi penunjuk pada lapisan anotasi
+// Pointer interaction on the annotation layer
 let gesture = null;
 $('#pages').addEventListener('pointerdown', (e) => {
   const ov = e.target.closest('.overlay');
@@ -664,7 +1006,18 @@ $('#pages').addEventListener('pointerdown', (e) => {
     openTextEditor(i, x, y);
     return;
   } else if (state.tool === 'signature') {
-    placeSignature(i, x, y);
+    const dataUrl = localStorage.getItem(SIG_KEY);
+    if (!dataUrl) return openSignatureModal();
+    placeImage(i, x, y, dataUrl, 160, 'Signature placed. Drag to move, pull the dot to resize.');
+    return;
+  } else if (state.tool === 'stamp') {
+    if (!state.stamp) return openStampModal();
+    placeImage(i, x, y, state.stamp.dataUrl, state.stamp.width, 'Stamp placed. Drag to move, pull the dot to resize.');
+    return;
+  } else if (state.tool === 'dsign') {
+    const [px, py] = toPdf(i, x, y);
+    setTool('select');
+    guard(() => performDigitalSign({ pageIndex: i, x: px, y: py - 58 }));
     return;
   }
   if (gesture) ov.setPointerCapture(e.pointerId);
@@ -698,8 +1051,7 @@ $('#pages').addEventListener('pointermove', (e) => {
         a.y = g.orig.y + dy;
       }
     } else {
-      const grow = (x - g.start[0]) / state.scale;
-      const w = Math.max(20, g.orig.w + grow);
+      const w = Math.max(20, g.orig.w + (x - g.start[0]) / state.scale);
       a.w = w;
       a.h = (g.orig.h / g.orig.w) * w;
     }
@@ -734,15 +1086,14 @@ $('#pages').addEventListener('dblclick', (e) => {
   if (state.tool !== 'select') return;
   const el = e.target.closest('.annot.txt');
   if (!el) return;
-  const ov = el.closest('.overlay');
-  const i = Number(ov.dataset.index);
+  const i = Number(el.closest('.overlay').dataset.index);
   const idx = Number(el.dataset.idx);
   const a = state.pages[i].annots[idx];
   const [vx, vy] = toView(i, a.x, a.y);
   openTextEditor(i, vx, vy, idx);
 });
 
-// Penyunting teks
+// Text editor
 let activeEditor = null;
 function openTextEditor(i, x, y, editIdx = null) {
   const ov = state.views[i].overlay;
@@ -756,9 +1107,9 @@ function openTextEditor(i, x, y, editIdx = null) {
   ta.style.color = existing ? existing.color : $('#color').value;
   ta.value = existing ? existing.text : '';
   ta.rows = Math.max(1, ta.value.split('\n').length);
+  ta.placeholder = 'Type here…';
   ov.append(ta);
   if (existing) {
-    existing.hidden = true;
     const n = ov.querySelector(`.annot.txt[data-idx="${editIdx}"]`);
     if (n) n.style.visibility = 'hidden';
   }
@@ -786,7 +1137,6 @@ function commitActiveEditor() {
   if (ed.editIdx !== null) {
     const a = annots[ed.editIdx];
     if (!a) return;
-    delete a.hidden;
     if (!text) {
       state.selected = { page: ed.i, index: ed.editIdx };
       deleteSelected();
@@ -808,24 +1158,23 @@ function rgbToHex(c) {
   return `#${m.slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`;
 }
 
-// ---------- Tandatangan ----------
-function placeSignature(i, x, y) {
-  const dataUrl = localStorage.getItem(SIG_KEY);
-  if (!dataUrl) return openSignatureModal();
+/** Place an image (signature or stamp) centred on the click point. `width` is in PDF points. */
+function placeImage(i, x, y, dataUrl, width, message) {
   const img = new Image();
   img.onload = () => {
-    const w = 160;
+    const w = width;
     const h = (img.height / img.width) * w;
     const [px, py] = toPdf(i, x - (w * state.scale) / 2, y - (h * state.scale) / 2);
     addAnnot(i, { type: 'image', x: px, y: py, w, h, dataUrl, rot: pageRotation(i) });
     setTool('select');
     state.selected = { page: i, index: state.pages[i].annots.length - 1 };
     renderOverlay(i);
-    toast('Tandatangan diletakkan. Seret untuk alih, tarik bulatan untuk ubah saiz.');
+    toast(message);
   };
   img.src = dataUrl;
 }
 
+// ---------- Signature ----------
 let sigTab = 'draw';
 let sigUploadUrl = null;
 const sigCanvas = $('#sigCanvas');
@@ -857,10 +1206,7 @@ function sigPos(e) {
 sigCanvas.addEventListener('pointerdown', (e) => {
   sigDrawing = true;
   sigCanvas.setPointerCapture(e.pointerId);
-  sigCtx.lineWidth = 2.5;
-  sigCtx.lineCap = 'round';
-  sigCtx.lineJoin = 'round';
-  sigCtx.strokeStyle = '#1e3a8a';
+  Object.assign(sigCtx, { lineWidth: 2.5, lineCap: 'round', lineJoin: 'round', strokeStyle: '#1e3a8a' });
   sigCtx.beginPath();
   sigCtx.moveTo(...sigPos(e));
 });
@@ -876,20 +1222,44 @@ $('#sigClear').addEventListener('click', () => {
   sigHasInk = false;
 });
 $('#sigTypeInput').addEventListener('input', (e) => ($('#sigTypePreview').textContent = e.target.value));
-$('#sigUpload').addEventListener('change', (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    sigUploadUrl = reader.result;
+function readImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read the image.'));
+    reader.readAsDataURL(file);
+  });
+}
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('Could not read the image.'));
+    im.src = url;
+  });
+}
+/** Normalise any image to a PNG at most `max` pixels wide. */
+async function toPng(url, max = 1200) {
+  const img = await loadImage(url);
+  const c = document.createElement('canvas');
+  const s = Math.min(1, max / img.width);
+  c.width = Math.round(img.width * s);
+  c.height = Math.round(img.height * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+$('#sigUpload').addEventListener('change', (e) =>
+  guard(async () => {
+    const f = e.target.files[0];
+    if (!f) return;
+    sigUploadUrl = await readImageFile(f);
     const img = $('#sigUploadPreview');
     img.src = sigUploadUrl;
     img.classList.remove('hidden');
-  };
-  reader.readAsDataURL(f);
-});
+  })
+);
 
-/** Potong ruang kosong di sekeliling kanvas dan pulangkan PNG. */
+/** Crop transparent margins from a canvas and return a PNG data URL. */
 function trimCanvas(src) {
   const { width, height } = src;
   const data = src.getContext('2d').getImageData(0, 0, width, height).data;
@@ -922,12 +1292,12 @@ function trimCanvas(src) {
 
 async function buildSignature() {
   if (sigTab === 'draw') {
-    if (!sigHasInk) throw new Error('Sila lukis tandatangan dahulu.');
+    if (!sigHasInk) throw new Error('Draw your signature first.');
     return trimCanvas(sigCanvas);
   }
   if (sigTab === 'type') {
     const name = $('#sigTypeInput').value.trim();
-    if (!name) throw new Error('Sila taip nama anda.');
+    if (!name) throw new Error('Type your name first.');
     const c = document.createElement('canvas');
     c.width = 900;
     c.height = 220;
@@ -938,32 +1308,250 @@ async function buildSignature() {
     ctx.fillText(name, 20, 110, 860);
     return trimCanvas(c);
   }
-  if (!sigUploadUrl) throw new Error('Sila pilih imej tandatangan.');
-  const img = await new Promise((res, rej) => {
-    const im = new Image();
-    im.onload = () => res(im);
-    im.onerror = () => rej(new Error('Imej tidak dapat dibaca.'));
-    im.src = sigUploadUrl;
-  });
-  const c = document.createElement('canvas');
-  const s = Math.min(1, 1200 / img.width);
-  c.width = Math.round(img.width * s);
-  c.height = Math.round(img.height * s);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  return c.toDataURL('image/png');
+  if (!sigUploadUrl) throw new Error('Choose a signature image first.');
+  return toPng(sigUploadUrl);
 }
 $('#sigUse').addEventListener('click', () =>
   guard(async () => {
     const url = await buildSignature();
-    if (!url) throw new Error('Tandatangan kosong.');
+    if (!url) throw new Error('The signature is empty.');
     localStorage.setItem(SIG_KEY, url);
     closeModal('#sigModal');
     if (state.tool !== 'signature') setTool('signature');
-    toast('Klik pada halaman untuk meletakkan tandatangan.');
+    toast('Click on the page to place your signature.');
   })
 );
 
-// ---------- Carian ----------
+// ---------- Stamps ----------
+const PRESET_STAMPS = [
+  { text: 'APPROVED', color: '#15803d' },
+  { text: 'REJECTED', color: '#b91c1c' },
+  { text: 'RECEIVED', color: '#1d4ed8' },
+  { text: 'PAID', color: '#15803d' },
+  { text: 'CONFIDENTIAL', color: '#b91c1c' },
+  { text: 'COPY', color: '#475569' },
+  { text: 'DRAFT', color: '#7c3aed' },
+  { text: 'FINAL', color: '#1d4ed8' },
+  { text: 'VERIFIED', color: '#0f766e' },
+  { text: 'FOR REVIEW', color: '#c2410c' },
+];
+
+function todayLabel() {
+  return new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+}
+
+/** Draw a rubber-stamp style image and return a PNG data URL. */
+function makeTextStamp(text, color, withDate) {
+  const label = text.toUpperCase();
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d');
+  const font = (weight, px) => `${weight} ${px}px "Segoe UI", Arial, sans-serif`;
+  ctx.font = font(800, 64);
+  const textW = ctx.measureText(label).width;
+  const w = Math.ceil(textW + 68);
+  const h = withDate ? 150 : 112;
+  c.width = w + 8;
+  c.height = h + 8;
+  ctx.translate(4, 4);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.9;
+  const roundRect = (x, y, ww, hh, rad) => {
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + ww, y, x + ww, y + hh, rad);
+    ctx.arcTo(x + ww, y + hh, x, y + hh, rad);
+    ctx.arcTo(x, y + hh, x, y, rad);
+    ctx.arcTo(x, y, x + ww, y, rad);
+    ctx.closePath();
+  };
+  ctx.lineWidth = 7;
+  roundRect(0, 0, w, h, 16);
+  ctx.stroke();
+  ctx.lineWidth = 2.5;
+  roundRect(10, 10, w - 20, h - 20, 10);
+  ctx.stroke();
+  ctx.font = font(800, 64);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, w / 2, withDate ? 62 : h / 2 + 2);
+  if (withDate) {
+    ctx.font = font(700, 26);
+    ctx.fillText(todayLabel(), w / 2, 116);
+  }
+  return c.toDataURL('image/png');
+}
+
+function savedStamps() {
+  try {
+    return JSON.parse(localStorage.getItem(STAMPS_KEY) || '[]');
+  } catch {
+    return [];
+  }
+}
+function chooseStamp(dataUrl, width) {
+  state.stamp = { dataUrl, width };
+  closeModal('#stampModal');
+  if (state.tool !== 'stamp') {
+    state.tool = 'stamp';
+    document.body.dataset.tool = 'stamp';
+    $$('#tools [data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === 'stamp'));
+  }
+  toast('Click on the page to place the stamp.');
+}
+function stampOption(dataUrl, onClick, onRemove) {
+  const b = document.createElement('div');
+  b.className = 'stamp-option';
+  const img = document.createElement('img');
+  img.src = dataUrl;
+  b.append(img);
+  b.addEventListener('click', onClick);
+  if (onRemove) {
+    const x = document.createElement('button');
+    x.className = 'remove';
+    x.textContent = '✕';
+    x.title = 'Remove saved stamp';
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onRemove();
+    });
+    b.append(x);
+  }
+  return b;
+}
+function renderStampModal() {
+  const withDate = $('#stampDate').checked;
+  const grid = $('#stampGrid');
+  grid.innerHTML = '';
+  for (const s of PRESET_STAMPS) {
+    const url = makeTextStamp(s.text, s.color, withDate);
+    grid.append(stampOption(url, () => chooseStamp(url, 150)));
+  }
+  const saved = $('#stampSaved');
+  saved.innerHTML = '';
+  savedStamps().forEach((s, idx) => {
+    saved.append(
+      stampOption(
+        s.dataUrl,
+        () => chooseStamp(s.dataUrl, s.width || 110),
+        () => {
+          const list = savedStamps();
+          list.splice(idx, 1);
+          localStorage.setItem(STAMPS_KEY, JSON.stringify(list));
+          renderStampModal();
+        }
+      )
+    );
+  });
+}
+function openStampModal() {
+  renderStampModal();
+  openModal('#stampModal');
+}
+$('#stampDate').addEventListener('change', renderStampModal);
+$('#stampCustomAdd').addEventListener('click', () => {
+  const text = $('#stampText').value.trim();
+  if (!text) return toast('Type the stamp text first.', true);
+  chooseStamp(makeTextStamp(text, $('#stampColor').value, $('#stampDate').checked), 150);
+});
+$('#stampUpload').addEventListener('change', (e) =>
+  guard(async () => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const url = await toPng(await readImageFile(f), 800);
+    const list = savedStamps();
+    list.unshift({ dataUrl: url, width: 110 });
+    try {
+      localStorage.setItem(STAMPS_KEY, JSON.stringify(list.slice(0, 12)));
+    } catch {
+      throw new Error('The image is too large to save. Try a smaller PNG.');
+    }
+    e.target.value = '';
+    chooseStamp(url, 110);
+  })
+);
+
+// ---------- Digital signature ----------
+function openDigitalSign() {
+  commitActiveEditor();
+  $('#dsPw').value = '';
+  $('#dsCreateBox').classList.add('hidden');
+  showIdInfo();
+  openModal('#dsignModal');
+}
+function showIdInfo() {
+  const info = $('#dsIdInfo');
+  if (!state.digitalId) return info.classList.add('hidden');
+  info.textContent = `Digital ID: ${state.digitalId.name}`;
+  info.classList.remove('hidden');
+}
+$('#dsChoose').addEventListener('click', () =>
+  guard(async () => {
+    const f = await api.certOpen();
+    if (!f) return;
+    state.digitalId = { name: f.name, data: f.data };
+    showIdInfo();
+    $('#dsPw').focus();
+  })
+);
+$('#dsCreateToggle').addEventListener('click', () => $('#dsCreateBox').classList.toggle('hidden'));
+$('#dsCreate').addEventListener('click', () =>
+  guard(async () => {
+    const opts = {
+      commonName: $('#dsNewName').value.trim(),
+      organization: $('#dsNewOrg').value.trim(),
+      email: $('#dsNewEmail').value.trim(),
+      password: $('#dsNewPw').value,
+    };
+    if (!opts.commonName) throw new Error('Enter your full name.');
+    if (opts.password.length < 4) throw new Error('Use a password of at least 4 characters.');
+    setStatus('Creating digital ID…');
+    const p12 = await api.certCreate(opts);
+    setStatus('');
+    const target = await api.saveDialog({ title: 'Save your digital ID', defaultName: `${opts.commonName.replace(/[^\w-]+/g, '_')}.p12`, ext: 'p12' });
+    if (!target) return;
+    await api.writeFile(target, p12);
+    state.digitalId = { name: target.split(/[\\/]/).pop(), data: p12 };
+    $('#dsPw').value = opts.password;
+    $('#dsCreateBox').classList.add('hidden');
+    showIdInfo();
+    toast('Digital ID created and saved. Keep the file and its password safe.');
+  })
+);
+$('#dsGo').addEventListener('click', () =>
+  guard(async () => {
+    if (!state.digitalId) throw new Error('Choose or create a digital ID first.');
+    const info = await api.certInfo(state.digitalId.data, $('#dsPw').value);
+    if (new Date(info.validTo) < new Date()) throw new Error(`This digital ID expired on ${new Date(info.validTo).toLocaleDateString()}.`);
+    state.pendingDigitalSign = { password: $('#dsPw').value, reason: $('#dsReason').value.trim(), location: $('#dsLocation').value.trim() };
+    closeModal('#dsignModal');
+    if ($('#dsVisible').checked) setTool('dsign');
+    else await performDigitalSign(null);
+  })
+);
+async function performDigitalSign(visible) {
+  const p = state.pendingDigitalSign;
+  if (!p) return;
+  state.pendingDigitalSign = null;
+  if (state.security) {
+    const r = await api.confirm({
+      message: 'The signed copy will be saved without a password.',
+      detail: 'Password protection and digital signatures cannot be combined here. Your current document keeps its protection setting.',
+      buttons: ['Continue', 'Cancel'],
+    });
+    if (r !== 0) return;
+  }
+  setStatus('Signing…');
+  const pdf = await ops.buildOutput(state.bytes, annotsList());
+  const res = await api.signPdf(pdf, { p12: state.digitalId.data, password: p.password, reason: p.reason, location: p.location, visible });
+  setStatus('');
+  const target = await api.saveDialog({ title: 'Save signed PDF', defaultName: `${baseName(state.fileName)}-signed.pdf` });
+  if (!target) return;
+  await api.writeFile(target, res.bytes);
+  toast(`Signed by ${res.info.commonName} and saved as ${target.split(/[\\/]/).pop()}. Any later change to that file will invalidate the signature.`);
+}
+
+// ---------- Search ----------
 async function runSearch(query) {
   const q = query.trim().toLowerCase();
   state.search = { query: q, hits: [], pos: -1 };
@@ -972,7 +1560,7 @@ async function runSearch(query) {
     setStatus('');
     return;
   }
-  setStatus('Mencari…');
+  setStatus('Searching…');
   for (let i = 0; i < state.views.length; i++) {
     const tc = await state.views[i].page.getTextContent();
     tc.items.forEach((item) => {
@@ -980,14 +1568,14 @@ async function runSearch(query) {
     });
   }
   renderAllOverlays();
-  if (!state.search.hits.length) setStatus(`Tiada padanan untuk "${query}"`);
+  if (!state.search.hits.length) setStatus(`No matches for "${query}"`);
 }
 function nextHit(dir = 1) {
   const s = state.search;
   if (!s.hits.length) return;
   s.pos = (s.pos + dir + s.hits.length) % s.hits.length;
   const h = s.hits[s.pos];
-  setStatus(`Padanan ${s.pos + 1} daripada ${s.hits.length} (halaman ${h.page + 1})`);
+  setStatus(`Match ${s.pos + 1} of ${s.hits.length} (page ${h.page + 1})`);
   renderAllOverlays();
   const el = state.views[h.page].overlay.querySelector('.search-hit.active');
   if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1002,13 +1590,12 @@ function renderSearchHits(i) {
     const tx = pdfjsLib.Util.transform(view.viewport.transform, h.item.transform);
     const fontH = Math.hypot(tx[2], tx[3]);
     const angle = Math.atan2(tx[1], tx[0]);
-    const width = h.item.width * state.scale;
     const el = document.createElement('div');
     el.className = `search-hit${k === s.pos ? ' active' : ''}`;
     Object.assign(el.style, {
       left: `${tx[4]}px`,
       top: `${tx[5] - fontH}px`,
-      width: `${width}px`,
+      width: `${h.item.width * state.scale}px`,
       height: `${fontH * 1.15}px`,
       transformOrigin: `0 ${fontH}px`,
       transform: `rotate(${angle}rad)`,
@@ -1028,14 +1615,14 @@ $('#search').addEventListener('input', (e) => {
   if (!e.target.value) runSearch('');
 });
 
-// ---------- Panel borang ----------
+// ---------- Form panel ----------
 function renderFormPanel() {
   const panel = $('#formPanel');
   panel.innerHTML = '';
   const fields = state.doc ? ops.listFormFields(state.doc) : [];
   const usable = fields.filter((f) => f.type !== 'unsupported');
   if (!usable.length) {
-    panel.innerHTML = '<div class="empty">Dokumen ini tiada medan borang yang boleh diisi.</div>';
+    panel.innerHTML = '<div class="empty">This document has no fillable form fields.</div>';
     return;
   }
   for (const f of usable) {
@@ -1079,34 +1666,36 @@ $$('#sidebar .tab').forEach((b) =>
   })
 );
 
-// ---------- Tindakan & pintasan ----------
+// ---------- Actions & shortcuts ----------
 const actions = {
   open: async () => openFiles(await api.openDialog({ multi: false })),
-  openMerge: async () => {
-    const files = await api.openDialog({ multi: true, title: 'Pilih beberapa PDF untuk digabungkan' });
-    if (files.length) await openFiles(files, { merge: true });
-  },
+  openMerge: openMergeDialog,
   save: () => save(false),
   saveAs: () => save(true),
   close: closeDocument,
   undo,
-  insert: insertPdf,
-  extract: async () => state.doc && openExtract(),
-  rotateLeft: () => state.doc && rotateCurrent(-90),
-  rotateRight: () => state.doc && rotateCurrent(90),
-  deletePage: () => state.doc && deleteCurrent(),
-  zoomIn: () => zoomStep(1),
-  zoomOut: () => zoomStep(-1),
-  fitWidth: () => setZoom(0, 'fit'),
-  find: () => {
+  insert: () => insertPdfAt(state.current + 1),
+  extract: async () => openExtract(),
+  organize: async () => (isOrganizing() ? closeOrganizer() : openOrganizer()),
+  rotateLeft: () => rotatePages([state.current], -90),
+  rotateRight: () => rotatePages([state.current], 90),
+  deletePage: () => deletePages([state.current]),
+  blankPage: () => insertBlank(state.current + 1),
+  password: async () => openProtect(),
+  digitalSign: async () => openDigitalSign(),
+  zoomIn: async () => zoomStep(1),
+  zoomOut: async () => zoomStep(-1),
+  fitWidth: async () => setZoom(0, 'fit'),
+  find: async () => {
     $('#search').focus();
     $('#search').select();
   },
 };
+const NO_DOC_ACTIONS = ['open', 'openMerge'];
 function runAction(name) {
   const fn = actions[name];
   if (!fn) return;
-  if (!state.doc && !['open', 'openMerge'].includes(name)) return;
+  if (!state.doc && !NO_DOC_ACTIONS.includes(name)) return;
   guard(fn);
 }
 $$('[data-action]').forEach((b) => b.addEventListener('click', () => runAction(b.dataset.action)));
@@ -1129,16 +1718,26 @@ $('#viewer').addEventListener(
   { passive: false }
 );
 window.addEventListener('resize', () => {
-  if (state.doc && state.zoomMode === 'fit') setZoom(0, 'fit');
+  if (state.doc && state.zoomMode === 'fit' && !isOrganizing()) setZoom(0, 'fit');
 });
 document.addEventListener('keydown', (e) => {
   const tag = document.activeElement && document.activeElement.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if (!$('#sigModal').classList.contains('hidden') || !$('#extractModal').classList.contains('hidden')) {
-    if (e.key === 'Escape') $$('.modal').forEach((m) => m.classList.add('hidden'));
+  if (anyModalOpen()) {
+    if (e.key === 'Escape') $$('.modal').forEach((m) => m.id !== 'pwOpenModal' && m.classList.add('hidden'));
     return;
   }
   if (!state.doc) return;
+  if (isOrganizing()) {
+    if (e.key === 'Delete') guard(orgActions.delete);
+    if (e.key === 'Escape') closeOrganizer();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      org.selected = new Set(state.pages.map((_, i) => i));
+      buildOrganizer();
+    }
+    return;
+  }
   if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected) {
     e.preventDefault();
     deleteSelected();
@@ -1146,12 +1745,12 @@ document.addEventListener('keydown', (e) => {
     select(null);
     setTool('select');
   } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-    const map = { v: 'select', h: 'highlight', t: 'text', d: 'ink', s: 'signature' };
+    const map = { v: 'select', h: 'highlight', t: 'text', d: 'ink', s: 'signature', k: 'stamp' };
     if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
   }
 });
 
-// Seret & lepas fail
+// Drag & drop files
 let dragDepth = 0;
 window.addEventListener('dragenter', (e) => {
   if (![...e.dataTransfer.types].includes('Files')) return;
@@ -1172,28 +1771,33 @@ window.addEventListener('drop', (e) =>
     if (!paths.length) return;
     const files = await api.readPaths(paths);
     if (state.doc) {
-      const r = await api.confirm({ message: 'Apa yang perlu dibuat dengan fail ini?', buttons: ['Gabung ke dokumen ini', 'Buka sebagai dokumen baru', 'Batal'] });
+      const r = await api.confirm({ message: 'What would you like to do with the dropped file(s)?', buttons: ['Add to the end of this document', 'Open as a new document', 'Cancel'] });
       if (r === 0) {
-        pushHistory();
-        let at = state.pages.length;
+        const plain = [];
         for (const f of files) {
-          const n = await ops.insertDocument(state.doc, f.data, at);
-          state.pages.splice(at, 0, ...Array.from({ length: n }, () => ({ id: nextPageId++, annots: [] })));
-          at += n;
+          const opened = await decryptIfNeeded(f.data, f.name);
+          if (!opened) return;
+          plain.push(opened.bytes);
+        }
+        pushHistory();
+        for (const bytes of plain) {
+          const at = state.pages.length;
+          const n = await ops.insertDocument(state.doc, bytes, at);
+          state.pages.splice(at, 0, ...newPageEntries(n));
         }
         await commitDoc();
-        toast('Fail digabungkan di hujung dokumen.');
+        toast('Added to the end of the document.');
         return;
       }
       if (r !== 1) return;
     }
-    await openFiles(files, { merge: files.length > 1 });
+    await openFiles(files);
   })
 );
 
 api.onOpenPaths((paths) => guard(async () => openFiles(await api.readPaths(paths))));
 
-// ---------- Mula ----------
+// ---------- Start ----------
 document.body.dataset.tool = 'select';
 updateEnabled();
 updateTitle();

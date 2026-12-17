@@ -1,36 +1,44 @@
 # Helaian PDF
 
-Aplikasi PDF desktop untuk Windows (juga boleh dijalankan di macOS/Linux), dibina dengan Electron, [pdf.js](https://github.com/mozilla/pdf.js) dan [pdf-lib](https://github.com/Hopding/pdf-lib).
+A desktop PDF app for Windows (also runs on macOS and Linux), built with Electron, [pdf.js](https://github.com/mozilla/pdf.js), [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib) and [@signpdf](https://github.com/vbuch/node-signpdf).
 
-## Fungsi
+## Features
 
-| Kategori | Fungsi |
+| Area | What you can do |
 | --- | --- |
-| Lihat | Buka PDF (dialog, seret & lepas, atau klik dua kali fail `.pdf` selepas dipasang), gambar kecil halaman, zum (Ctrl + roda tetikus), muat lebar, lompat ke halaman |
-| Cari | Cari teks dalam dokumen, Enter untuk padanan seterusnya, Shift+Enter untuk sebelumnya |
-| Anotasi | Serlah kawasan, tambah teks (klik dua kali untuk sunting), lukis bebas, ubah warna, alih dan padam anotasi |
-| Tandatangan | Lukis, taip atau muat naik imej tandatangan; letak, alih dan ubah saiz pada halaman. Tandatangan diingati untuk kegunaan seterusnya |
-| Borang | Isi medan borang PDF (teks, kotak semak, senarai pilihan, butang radio) di tab **Borang** |
-| Halaman | Putar, padam, susun semula (seret gambar kecil), sisip/gabung PDF lain, ekstrak atau pisah halaman ke fail baharu |
-| Fail | Gabung beberapa PDF sekali gus, Simpan / Simpan Sebagai, Buat Asal (Ctrl+Z) |
+| View | Open PDFs (dialog, drag & drop, or double-click a `.pdf` once installed), page thumbnails, zoom (Ctrl + mouse wheel), fit width, go to page |
+| Find | Search text; Enter for next match, Shift+Enter for previous |
+| Annotate | Highlight areas, add text (double-click to edit), freehand drawing, change colour, move and delete annotations |
+| Signature | Draw, type or upload a signature image; place, move and resize it. Remembered for next time |
+| Stamps | Ready-made stamps (APPROVED, REJECTED, RECEIVED, PAID, CONFIDENTIAL, COPY, DRAFT, FINAL, VERIFIED, FOR REVIEW) with optional date, custom text stamps, and your own company stamp (cop) image |
+| Digital signature | Sign with a certificate-based digital ID (.p12 / .pfx), optional visible signature box. Can also create a self-signed digital ID |
+| Password | Protect a PDF with a password (AES-256), optionally restrict printing, copying and editing. Opens password-protected PDFs |
+| Forms | Fill PDF form fields (text, checkbox, dropdown, radio) in the **Form** tab |
+| Organize | Grid view to select several pages, drag to reorder, rotate, delete, extract, insert blank pages or other PDFs |
+| Merge / split | Merge several PDFs in any order, insert a PDF into the current one, extract or split pages into new files |
+| File | Save / Save As, Undo (Ctrl+Z) |
 
-Anotasi kekal boleh disunting semasa aplikasi dibuka, dan dilukis terus ke dalam halaman (diratakan) apabila disimpan.
+Annotations, signatures and stamps stay editable while the app is open and are drawn into the page (flattened) when you save.
 
-## Pintasan papan kekunci
+## Keyboard shortcuts
 
-| Kekunci | Tindakan |
+| Keys | Action |
 | --- | --- |
-| Ctrl+O / Ctrl+S / Ctrl+Shift+S | Buka / Simpan / Simpan Sebagai |
-| Ctrl+Z | Buat asal |
-| Ctrl+F | Cari |
-| Ctrl+R / Ctrl+Shift+R | Putar halaman kanan / kiri |
-| Ctrl+E | Ekstrak halaman |
-| V, H, T, D, S | Alat Pilih, Serlah, Teks, Lukis, Tandatangan |
-| Delete | Padam anotasi yang dipilih |
+| Ctrl+O / Ctrl+S / Ctrl+Shift+S | Open / Save / Save As |
+| Ctrl+M | Merge PDFs |
+| Ctrl+Shift+O | Organize pages |
+| Ctrl+Shift+P | Password protection |
+| Ctrl+Shift+D | Digital signature |
+| Ctrl+Z | Undo |
+| Ctrl+F | Find |
+| Ctrl+R / Ctrl+Shift+R | Rotate page right / left |
+| Ctrl+E | Extract pages |
+| V, H, T, D, S, K | Select, Highlight, Text, Draw, Signature, Stamp tools |
+| Delete | Delete the selected annotation (or selected pages in Organize) |
 
-## Cara jalankan (pembangunan)
+## Run it (development)
 
-Perlu [Node.js](https://nodejs.org) versi 20 atau lebih baharu.
+Requires [Node.js](https://nodejs.org) 20 or newer.
 
 ```bash
 git clone https://github.com/norfahmimohdyusof/pdf-app.git
@@ -39,37 +47,44 @@ npm install
 npm start
 ```
 
-## Bina installer Windows (.exe)
+`npm install` prints some deprecation and audit warnings. They come from the build tool (electron-builder) and are not part of the app itself. Do not run `npm audit fix --force`, as it can install breaking versions.
 
-Jalankan di komputer Windows:
+## Build the Windows installer (.exe)
+
+On a Windows PC:
 
 ```bash
 npm run dist
 ```
 
-Installer akan berada dalam folder `dist/` (contoh: `Helaian PDF Setup 0.1.0.exe`).
+The installer is written to `dist/` (for example `Helaian PDF Setup 0.2.0.exe`).
 
-## Ujian
+## About digital signatures
+
+A self-signed digital ID created in the app proves the file was not changed after signing, but other readers will see the signer as "unknown" until they trust that certificate. For signatures recognised by others, use a digital ID issued by a certificate authority (in Malaysia, a licensed CA under the Digital Signature Act 1997).
+
+## Tests
 
 ```bash
 npm test
 ```
 
-## Struktur kod
+## Code layout
 
 ```
 src/
-  main.js            Proses utama Electron: tetingkap, menu, dialog fail
-  preload.js         Jambatan selamat ke antara muka
+  main.js            Electron main process: window, menu, file dialogs, IPC
+  signing.js         Digital signatures and self-signed digital ID creation (Node)
+  preload.js         Safe bridge to the UI
   renderer/
-    index.html       Susun atur antara muka
-    styles.css       Gaya
-    app.js           Logik antara muka: paparan, anotasi, tandatangan, carian, borang
-    pdf-ops.mjs      Operasi PDF tulen (putar, gabung, ekstrak, ratakan anotasi, borang)
+    index.html       UI layout
+    styles.css       Styles
+    app.js           UI logic: viewer, annotations, stamps, organize, merge, password, search, forms
+    pdf-ops.mjs      Pure PDF operations (rotate, merge, extract, flatten, forms, encryption)
 test/
-  pdf-ops.test.mjs   Ujian unit operasi PDF
+  pdf-ops.test.mjs   Unit tests for PDF operations
 ```
 
-## Lesen
+## License
 
-MIT. pdf.js (Apache-2.0) dan pdf-lib (MIT) adalah percuma untuk kegunaan komersial.
+MIT. pdf.js (Apache-2.0), pdf-lib (MIT), @signpdf (MIT) and node-forge (BSD/GPL dual) are free for commercial use.

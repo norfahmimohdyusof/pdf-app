@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ms">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
@@ -12,49 +12,53 @@
     <div class="brand" title="Helaian PDF"><span class="logo">H</span><span class="brand-name">Helaian</span></div>
 
     <div class="group">
-      <button data-action="open" title="Buka PDF (Ctrl+O)">Buka</button>
-      <button data-action="save" class="needs-doc" title="Simpan (Ctrl+S)">Simpan</button>
-      <button data-action="saveAs" class="needs-doc" title="Simpan Sebagai (Ctrl+Shift+S)">Simpan Sebagai</button>
-      <button data-action="undo" class="needs-doc" title="Buat Asal (Ctrl+Z)">↶</button>
+      <button data-action="open" title="Open PDF (Ctrl+O)">Open</button>
+      <button data-action="save" class="needs-doc" title="Save (Ctrl+S) · Save As: Ctrl+Shift+S">Save</button>
+      <button data-action="undo" class="needs-doc" title="Undo (Ctrl+Z)">↶</button>
     </div>
 
     <div class="group segmented" id="tools">
-      <button data-tool="select" class="needs-doc active" title="Pilih & alih anotasi (V)">Pilih</button>
-      <button data-tool="highlight" class="needs-doc" title="Serlah kawasan (H)">Serlah</button>
-      <button data-tool="text" class="needs-doc" title="Tambah teks (T)">Teks</button>
-      <button data-tool="ink" class="needs-doc" title="Lukis bebas (D)">Lukis</button>
-      <button data-tool="signature" class="needs-doc" title="Letak tandatangan (S)">Tandatangan</button>
+      <button data-tool="select" class="needs-doc active" title="Select & move annotations (V)">Select</button>
+      <button data-tool="highlight" class="needs-doc" title="Highlight an area (H)">Highlight</button>
+      <button data-tool="text" class="needs-doc" title="Add text (T)">Text</button>
+      <button data-tool="ink" class="needs-doc" title="Freehand drawing (D)">Draw</button>
+      <button data-tool="signature" class="needs-doc" title="Place your signature (S)">Signature</button>
+      <button data-tool="stamp" class="needs-doc" title="Place a stamp (K)">Stamp</button>
     </div>
 
     <div class="group">
-      <input type="color" id="color" class="needs-doc" value="#ffd54a" title="Warna" />
-      <select id="size" class="needs-doc" title="Saiz teks / tebal garisan">
+      <input type="color" id="color" class="needs-doc" value="#ffd54a" title="Colour" />
+      <select id="size" class="needs-doc" title="Text size / line thickness">
         <option value="10">10</option><option value="12">12</option><option value="14" selected>14</option>
         <option value="18">18</option><option value="24">24</option><option value="32">32</option>
       </select>
     </div>
 
     <div class="group">
-      <button data-action="rotateLeft" class="needs-doc" title="Putar halaman ke kiri">⟲</button>
-      <button data-action="rotateRight" class="needs-doc" title="Putar halaman ke kanan (Ctrl+R)">⟳</button>
-      <button data-action="deletePage" class="needs-doc" title="Padam halaman semasa">Padam Hlm</button>
-      <button data-action="insert" class="needs-doc" title="Gabung PDF lain selepas halaman semasa">+ PDF</button>
-      <button data-action="extract" class="needs-doc" title="Ekstrak / pisah halaman (Ctrl+E)">Ekstrak</button>
+      <button data-action="rotateLeft" class="needs-doc" title="Rotate page left">⟲</button>
+      <button data-action="rotateRight" class="needs-doc" title="Rotate page right (Ctrl+R)">⟳</button>
+      <button data-action="organize" class="needs-doc" title="Organize pages (Ctrl+Shift+O)">Organize</button>
+      <button data-action="openMerge" title="Merge PDFs (Ctrl+M)">Merge</button>
+      <button data-action="extract" class="needs-doc" title="Extract / split pages (Ctrl+E)">Extract</button>
+    </div>
+
+    <div class="group">
+      <button data-action="password" class="needs-doc" title="Password protection (Ctrl+Shift+P)">Protect</button>
+      <button data-action="digitalSign" class="needs-doc" title="Sign with a digital ID (Ctrl+Shift+D)">Digital Sign</button>
     </div>
 
     <div class="spacer"></div>
 
     <div class="group">
-      <input type="search" id="search" class="needs-doc" placeholder="Cari teks…" title="Cari (Ctrl+F), Enter untuk seterusnya" />
+      <input type="search" id="search" class="needs-doc" placeholder="Find text…" title="Find (Ctrl+F). Enter: next, Shift+Enter: previous" />
     </div>
-
   </header>
 
   <div class="body">
     <aside id="sidebar">
       <div class="tabs">
-        <button class="tab active" data-tab="thumbs">Halaman</button>
-        <button class="tab" data-tab="form">Borang</button>
+        <button class="tab active" data-tab="thumbs">Pages</button>
+        <button class="tab" data-tab="form">Form</button>
       </div>
       <div id="thumbs" class="panel"></div>
       <div id="formPanel" class="panel hidden"></div>
@@ -65,51 +69,69 @@
         <div class="welcome-card">
           <div class="logo big">H</div>
           <h1>Helaian PDF</h1>
-          <p>Lihat, serlah, tulis, tandatangan, gabung dan pisah dokumen PDF.</p>
+          <p>View, highlight, write, sign, stamp, merge, split and protect PDF documents.</p>
           <div class="welcome-actions">
-            <button class="primary" data-action="open">Buka PDF</button>
-            <button data-action="openMerge">Gabung beberapa PDF</button>
+            <button class="primary" data-action="open">Open PDF</button>
+            <button data-action="openMerge">Merge PDFs</button>
           </div>
-          <p class="hint">atau seret fail PDF ke sini</p>
+          <p class="hint">or drag PDF files here</p>
         </div>
       </div>
       <div id="pages"></div>
     </main>
+
+    <section id="organizer" class="hidden">
+      <div class="org-bar">
+        <strong>Organize Pages</strong>
+        <span id="orgCount" class="muted"></span>
+        <span class="spacer"></span>
+        <button data-org="rotateLeft" title="Rotate selected left">⟲ Rotate</button>
+        <button data-org="rotateRight" title="Rotate selected right">⟳ Rotate</button>
+        <button data-org="delete" title="Delete selected pages">Delete</button>
+        <button data-org="extract" title="Save selected pages as a new PDF">Extract</button>
+        <button data-org="blank" title="Insert a blank page after the selection">+ Blank Page</button>
+        <button data-org="insert" title="Insert another PDF after the selection">+ Insert PDF</button>
+        <button data-org="done" class="primary">Done</button>
+      </div>
+      <p class="org-hint">Click to select (Ctrl/Shift for several), drag to reorder, double-click to open a page.</p>
+      <div id="orgGrid"></div>
+    </section>
   </div>
 
   <footer class="statusbar">
     <span class="needs-doc-inline">
-      Halaman <input id="pageInput" type="number" min="1" value="1" /> / <span id="pageCount">0</span>
+      Page <input id="pageInput" type="number" min="1" value="1" /> / <span id="pageCount">0</span>
     </span>
     <span id="fileName"></span>
+    <span id="secBadge" class="badge hidden" title="The file will be password protected when saved">🔒 Protected</span>
     <span class="spacer"></span>
     <span id="status"></span>
     <div class="group zoom-group needs-doc-inline">
-      <button data-action="zoomOut" class="needs-doc" title="Zum keluar">−</button>
-      <select id="zoom" class="needs-doc" title="Zum">
-        <option value="fit">Muat lebar</option>
+      <button data-action="zoomOut" class="needs-doc" title="Zoom out">−</button>
+      <select id="zoom" class="needs-doc" title="Zoom">
+        <option value="fit">Fit width</option>
         <option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option>
         <option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option>
       </select>
-      <button data-action="zoomIn" class="needs-doc" title="Zum masuk">+</button>
+      <button data-action="zoomIn" class="needs-doc" title="Zoom in">+</button>
     </div>
   </footer>
 
-  <!-- Dialog tandatangan -->
+  <!-- Signature -->
   <div class="modal hidden" id="sigModal">
     <div class="modal-card">
-      <h2>Tandatangan anda</h2>
+      <h2>Your signature</h2>
       <div class="tabs small">
-        <button class="tab active" data-sigtab="draw">Lukis</button>
-        <button class="tab" data-sigtab="type">Taip</button>
-        <button class="tab" data-sigtab="upload">Imej</button>
+        <button class="tab active" data-sigtab="draw">Draw</button>
+        <button class="tab" data-sigtab="type">Type</button>
+        <button class="tab" data-sigtab="upload">Image</button>
       </div>
       <div class="sig-pane" data-sigpane="draw">
         <canvas id="sigCanvas" width="560" height="200"></canvas>
-        <button id="sigClear" class="link">Padam lukisan</button>
+        <button id="sigClear" class="link">Clear</button>
       </div>
       <div class="sig-pane hidden" data-sigpane="type">
-        <input id="sigTypeInput" type="text" placeholder="Taip nama anda" />
+        <input id="sigTypeInput" type="text" placeholder="Type your name" />
         <div id="sigTypePreview" class="sig-type-preview"></div>
       </div>
       <div class="sig-pane hidden" data-sigpane="upload">
@@ -117,24 +139,134 @@
         <img id="sigUploadPreview" alt="" class="hidden" />
       </div>
       <div class="modal-actions">
-        <button data-modal-cancel>Batal</button>
-        <button class="primary" id="sigUse">Guna tandatangan</button>
+        <button data-modal-cancel>Cancel</button>
+        <button class="primary" id="sigUse">Use signature</button>
       </div>
     </div>
   </div>
 
-  <!-- Dialog ekstrak -->
+  <!-- Stamps -->
+  <div class="modal hidden" id="stampModal">
+    <div class="modal-card wide">
+      <h2>Choose a stamp</h2>
+      <label class="check"><input id="stampDate" type="checkbox" checked /> Include today's date</label>
+      <div id="stampGrid" class="stamp-grid"></div>
+      <h3>Custom stamp</h3>
+      <div class="row">
+        <input id="stampText" type="text" placeholder="e.g. VERIFIED BY HR" maxlength="40" />
+        <input id="stampColor" type="color" value="#0f766e" />
+        <button id="stampCustomAdd">Use text stamp</button>
+      </div>
+      <h3>Company stamp (cop) image</h3>
+      <div class="row">
+        <input id="stampUpload" type="file" accept="image/png,image/jpeg" />
+        <span class="muted">PNG with a transparent background works best. Saved for next time.</span>
+      </div>
+      <div id="stampSaved" class="stamp-grid"></div>
+      <div class="modal-actions">
+        <button data-modal-cancel>Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Extract -->
   <div class="modal hidden" id="extractModal">
     <div class="modal-card">
-      <h2>Ekstrak halaman</h2>
-      <label>Julat halaman (cth. <code>1-3, 5, 8-</code>)
+      <h2>Extract pages</h2>
+      <label>Page range (e.g. <code>1-3, 5, 8-</code>)
         <input id="extractRange" type="text" />
       </label>
-      <label class="check"><input id="extractSplit" type="checkbox" /> Simpan setiap halaman sebagai fail berasingan</label>
-      <label class="check"><input id="extractRemove" type="checkbox" /> Buang halaman ini dari dokumen semasa</label>
+      <label class="check"><input id="extractSplit" type="checkbox" /> Save each page as a separate file</label>
+      <label class="check"><input id="extractRemove" type="checkbox" /> Remove these pages from the current document</label>
       <div class="modal-actions">
-        <button data-modal-cancel>Batal</button>
-        <button class="primary" id="extractGo">Ekstrak</button>
+        <button data-modal-cancel>Cancel</button>
+        <button class="primary" id="extractGo">Extract</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Merge -->
+  <div class="modal hidden" id="mergeModal">
+    <div class="modal-card">
+      <h2>Merge PDFs</h2>
+      <p class="muted">Files are combined from top to bottom. Use the arrows to change the order.</p>
+      <ul id="mergeList" class="merge-list"></ul>
+      <button id="mergeAdd">+ Add files…</button>
+      <div class="modal-actions">
+        <button data-modal-cancel>Cancel</button>
+        <button class="primary" id="mergeGo">Merge</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Password protection -->
+  <div class="modal hidden" id="protectModal">
+    <div class="modal-card">
+      <h2>Password protection</h2>
+      <p class="muted">The password is applied when you save the file (AES-256 encryption).</p>
+      <label>Password required to open the file
+        <input id="pwUser" type="password" autocomplete="new-password" />
+      </label>
+      <label>Confirm password
+        <input id="pwUser2" type="password" autocomplete="new-password" />
+      </label>
+      <label class="check"><input id="pwRestrict" type="checkbox" /> Restrict printing, copying and editing</label>
+      <div id="pwRestrictBox" class="sub hidden">
+        <label>Permissions password (to change restrictions)
+          <input id="pwOwner" type="password" autocomplete="new-password" />
+        </label>
+        <label class="check"><input id="permPrint" type="checkbox" checked /> Allow printing</label>
+        <label class="check"><input id="permCopy" type="checkbox" /> Allow copying text and images</label>
+        <label class="check"><input id="permEdit" type="checkbox" /> Allow editing, comments and form filling</label>
+      </div>
+      <div class="modal-actions">
+        <button id="pwRemove" class="danger-text">Remove protection</button>
+        <span class="spacer"></span>
+        <button data-modal-cancel>Cancel</button>
+        <button class="primary" id="pwApply">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Password prompt for opening -->
+  <div class="modal hidden" id="pwOpenModal">
+    <div class="modal-card narrow">
+      <h2>Password required</h2>
+      <p class="muted" id="pwOpenName"></p>
+      <input id="pwOpenInput" type="password" placeholder="Enter password" />
+      <p id="pwOpenError" class="error-text hidden">Incorrect password. Try again.</p>
+      <div class="modal-actions">
+        <button id="pwOpenCancel">Cancel</button>
+        <button class="primary" id="pwOpenGo">Open</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Digital signature -->
+  <div class="modal hidden" id="dsignModal">
+    <div class="modal-card">
+      <h2>Sign with a digital ID</h2>
+      <p class="muted">Adds a certificate-based signature that shows who signed and detects any later changes. The signed copy is saved as a new file.</p>
+      <div class="row">
+        <button id="dsChoose">Choose digital ID (.p12 / .pfx)…</button>
+        <button id="dsCreateToggle" class="link">No digital ID? Create one</button>
+      </div>
+      <div id="dsCreateBox" class="sub hidden">
+        <label>Full name <input id="dsNewName" type="text" /></label>
+        <label>Organization (optional) <input id="dsNewOrg" type="text" /></label>
+        <label>Email (optional) <input id="dsNewEmail" type="text" /></label>
+        <label>Password for the new digital ID <input id="dsNewPw" type="password" autocomplete="new-password" /></label>
+        <button id="dsCreate">Create and save digital ID…</button>
+        <p class="muted small">A self-signed ID is fine for internal use. For legally recognised signatures, use an ID from a certificate authority (in Malaysia, e.g. a licensed CA under the Digital Signature Act 1997).</p>
+      </div>
+      <p id="dsIdInfo" class="id-info hidden"></p>
+      <label>Digital ID password <input id="dsPw" type="password" /></label>
+      <label>Reason <input id="dsReason" type="text" value="I approve this document" /></label>
+      <label>Location <input id="dsLocation" type="text" placeholder="e.g. Kuala Lumpur" /></label>
+      <label class="check"><input id="dsVisible" type="checkbox" checked /> Show a signature box on the page (you click where it goes)</label>
+      <div class="modal-actions">
+        <button data-modal-cancel>Cancel</button>
+        <button class="primary" id="dsGo">Continue</button>
       </div>
     </div>
   </div>

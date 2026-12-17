@@ -1,7 +1,8 @@
-// Proses utama Electron: tetingkap, menu, dialog fail dan akses cakera.
+// Electron main process: window, menu, file dialogs, disk access and digital signing.
 const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
+const signing = require('./signing');
 
 let win = null;
 let pendingPaths = [];
@@ -15,50 +16,58 @@ function sendMenu(action) {
 }
 
 function buildMenu() {
+  const item = (label, action, accelerator) => ({ label, accelerator, click: () => sendMenu(action) });
   const template = [
     {
-      label: 'Fail',
+      label: 'File',
       submenu: [
-        { label: 'Buka…', accelerator: 'CmdOrCtrl+O', click: () => sendMenu('open') },
-        { label: 'Gabung PDF ke dokumen ini…', accelerator: 'CmdOrCtrl+Shift+I', click: () => sendMenu('insert') },
+        item('Open…', 'open', 'CmdOrCtrl+O'),
+        item('Merge PDFs…', 'openMerge', 'CmdOrCtrl+M'),
+        item('Insert PDF into This Document…', 'insert', 'CmdOrCtrl+Shift+I'),
         { type: 'separator' },
-        { label: 'Simpan', accelerator: 'CmdOrCtrl+S', click: () => sendMenu('save') },
-        { label: 'Simpan Sebagai…', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendMenu('saveAs') },
-        { label: 'Ekstrak Halaman…', accelerator: 'CmdOrCtrl+E', click: () => sendMenu('extract') },
+        item('Save', 'save', 'CmdOrCtrl+S'),
+        item('Save As…', 'saveAs', 'CmdOrCtrl+Shift+S'),
+        item('Extract Pages…', 'extract', 'CmdOrCtrl+E'),
         { type: 'separator' },
-        { label: 'Tutup Dokumen', accelerator: 'CmdOrCtrl+W', click: () => sendMenu('close') },
-        { role: 'quit', label: 'Keluar' },
+        item('Password Protection…', 'password', 'CmdOrCtrl+Shift+P'),
+        item('Digitally Sign…', 'digitalSign', 'CmdOrCtrl+Shift+D'),
+        { type: 'separator' },
+        item('Close Document', 'close', 'CmdOrCtrl+W'),
+        { role: 'quit', label: 'Exit' },
       ],
     },
     {
-      label: 'Sunting',
+      label: 'Edit',
       submenu: [
-        { label: 'Buat Asal', accelerator: 'CmdOrCtrl+Z', click: () => sendMenu('undo') },
+        item('Undo', 'undo', 'CmdOrCtrl+Z'),
         { type: 'separator' },
-        { role: 'cut', label: 'Potong' },
-        { role: 'copy', label: 'Salin' },
-        { role: 'paste', label: 'Tampal' },
+        { role: 'cut', label: 'Cut' },
+        { role: 'copy', label: 'Copy' },
+        { role: 'paste', label: 'Paste' },
         { type: 'separator' },
-        { label: 'Cari…', accelerator: 'CmdOrCtrl+F', click: () => sendMenu('find') },
+        item('Find…', 'find', 'CmdOrCtrl+F'),
       ],
     },
     {
-      label: 'Paparan',
+      label: 'View',
       submenu: [
-        { label: 'Zum Masuk', accelerator: 'CmdOrCtrl+=', click: () => sendMenu('zoomIn') },
-        { label: 'Zum Keluar', accelerator: 'CmdOrCtrl+-', click: () => sendMenu('zoomOut') },
-        { label: 'Muat Lebar', accelerator: 'CmdOrCtrl+0', click: () => sendMenu('fitWidth') },
+        item('Zoom In', 'zoomIn', 'CmdOrCtrl+='),
+        item('Zoom Out', 'zoomOut', 'CmdOrCtrl+-'),
+        item('Fit Width', 'fitWidth', 'CmdOrCtrl+0'),
         { type: 'separator' },
-        { role: 'togglefullscreen', label: 'Skrin Penuh' },
-        { role: 'toggleDevTools', label: 'Alat Pembangun' },
+        { role: 'togglefullscreen', label: 'Full Screen' },
+        { role: 'toggleDevTools', label: 'Developer Tools' },
       ],
     },
     {
-      label: 'Halaman',
+      label: 'Pages',
       submenu: [
-        { label: 'Putar Kanan', accelerator: 'CmdOrCtrl+R', click: () => sendMenu('rotateRight') },
-        { label: 'Putar Kiri', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendMenu('rotateLeft') },
-        { label: 'Padam Halaman', click: () => sendMenu('deletePage') },
+        item('Organize Pages', 'organize', 'CmdOrCtrl+Shift+O'),
+        { type: 'separator' },
+        item('Rotate Right', 'rotateRight', 'CmdOrCtrl+R'),
+        item('Rotate Left', 'rotateLeft', 'CmdOrCtrl+Shift+R'),
+        item('Insert Blank Page', 'blankPage'),
+        item('Delete Page', 'deletePage'),
       ],
     },
   ];
@@ -67,10 +76,10 @@ function buildMenu() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 820,
-    minHeight: 560,
+    width: 1320,
+    height: 880,
+    minWidth: 900,
+    minHeight: 580,
     title: 'Helaian PDF',
     backgroundColor: '#eef1f4',
     webPreferences: {
@@ -92,11 +101,11 @@ function createWindow() {
     if (dirty) {
       const { response } = await dialog.showMessageBox(win, {
         type: 'warning',
-        buttons: ['Keluar tanpa simpan', 'Batal'],
+        buttons: ['Quit without saving', 'Cancel'],
         defaultId: 1,
         cancelId: 1,
-        message: 'Ada perubahan yang belum disimpan.',
-        detail: 'Adakah anda pasti mahu keluar?',
+        message: 'You have unsaved changes.',
+        detail: 'Are you sure you want to quit?',
       });
       if (response !== 0) return;
     }
@@ -106,16 +115,14 @@ function createWindow() {
 }
 
 async function readFiles(paths) {
-  return Promise.all(
-    paths.map(async (p) => ({ path: p, name: path.basename(p), data: new Uint8Array(await fs.readFile(p)) }))
-  );
+  return Promise.all(paths.map(async (p) => ({ path: p, name: path.basename(p), data: new Uint8Array(await fs.readFile(p)) })));
 }
 
 ipcMain.handle('open-dialog', async (_e, { multi = false, title } = {}) => {
   const res = await dialog.showOpenDialog(win, {
-    title: title || 'Buka PDF',
+    title: title || 'Open PDF',
     properties: multi ? ['openFile', 'multiSelections'] : ['openFile'],
-    filters: [{ name: 'Dokumen PDF', extensions: ['pdf'] }],
+    filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
   });
   if (res.canceled) return [];
   return readFiles(res.filePaths);
@@ -123,12 +130,9 @@ ipcMain.handle('open-dialog', async (_e, { multi = false, title } = {}) => {
 
 ipcMain.handle('read-paths', async (_e, paths) => readFiles(paths));
 
-ipcMain.handle('save-dialog', async (_e, { defaultName } = {}) => {
-  const res = await dialog.showSaveDialog(win, {
-    title: 'Simpan PDF',
-    defaultPath: defaultName || 'dokumen.pdf',
-    filters: [{ name: 'Dokumen PDF', extensions: ['pdf'] }],
-  });
+ipcMain.handle('save-dialog', async (_e, { defaultName, title, ext = 'pdf' } = {}) => {
+  const filters = ext === 'p12' ? [{ name: 'Certificate (PKCS#12)', extensions: ['p12', 'pfx'] }] : [{ name: 'PDF Documents', extensions: ['pdf'] }];
+  const res = await dialog.showSaveDialog(win, { title: title || 'Save PDF', defaultPath: defaultName || 'document.pdf', filters });
   return res.canceled ? null : res.filePath;
 });
 
@@ -138,16 +142,25 @@ ipcMain.handle('write-file', async (_e, { filePath, data }) => {
 });
 
 ipcMain.handle('confirm', async (_e, { message, detail, buttons }) => {
-  const { response } = await dialog.showMessageBox(win, {
-    type: 'question',
-    buttons: buttons || ['Ya', 'Batal'],
-    defaultId: 0,
-    cancelId: (buttons || ['Ya', 'Batal']).length - 1,
-    message,
-    detail,
-  });
+  const btns = buttons || ['Yes', 'Cancel'];
+  const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: btns, defaultId: 0, cancelId: btns.length - 1, message, detail });
   return response;
 });
+
+// ---- Digital signatures ----
+ipcMain.handle('cert-open', async () => {
+  const res = await dialog.showOpenDialog(win, {
+    title: 'Choose your digital ID',
+    properties: ['openFile'],
+    filters: [{ name: 'Digital ID (PKCS#12)', extensions: ['p12', 'pfx'] }],
+  });
+  if (res.canceled) return null;
+  const p = res.filePaths[0];
+  return { path: p, name: path.basename(p), data: new Uint8Array(await fs.readFile(p)) };
+});
+ipcMain.handle('cert-info', async (_e, { p12, password }) => signing.readCertificateInfo(p12, password));
+ipcMain.handle('cert-create', async (_e, opts) => signing.createSelfSignedP12(opts));
+ipcMain.handle('sign-pdf', async (_e, { pdf, options }) => signing.signPdf(pdf, options));
 
 ipcMain.handle('take-pending-paths', () => {
   const p = pendingPaths;

@@ -1,7 +1,7 @@
-// Operasi PDF tulen (tanpa UI) menggunakan pdf-lib.
-// PDFLib disuntik supaya modul ini boleh diuji dalam Node dan digunakan dalam Electron.
+// Pure PDF operations (no UI) built on @cantoo/pdf-lib (a pdf-lib fork with encryption support).
+// PDFLib is injected so this module can be tested in Node and used in Electron.
 
-/** Vektor arah "kanan" dan "bawah" paparan dalam ruang pengguna PDF untuk putaran halaman tertentu. */
+/** Display "right" and "down" unit vectors in PDF user space for a given page rotation. */
 export function displayAxes(rotation) {
   switch (((rotation % 360) + 360) % 360) {
     case 90: return { right: [0, 1], down: [1, 0] };
@@ -17,11 +17,11 @@ export function hexToRgb01(hex) {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
-/** Tukar teks julat seperti "1-3, 5, 8-" kepada indeks halaman berasaskan 0. */
+/** Parse a range such as "1-3, 5, 8-" into 0-based page indices. */
 export function parsePageRange(text, pageCount) {
   const out = [];
   const parts = String(text).split(',').map((s) => s.trim()).filter(Boolean);
-  if (!parts.length) throw new Error('Julat halaman kosong.');
+  if (!parts.length) throw new Error('Page range is empty.');
   for (const part of parts) {
     const m = part.match(/^(\d*)\s*-\s*(\d*)$/);
     let a;
@@ -32,9 +32,9 @@ export function parsePageRange(text, pageCount) {
     } else if (/^\d+$/.test(part)) {
       a = b = parseInt(part, 10);
     } else {
-      throw new Error(`Julat tidak sah: "${part}"`);
+      throw new Error(`Invalid range: "${part}"`);
     }
-    if (a < 1 || b > pageCount || a > b) throw new Error(`Julat di luar had: "${part}" (dokumen ada ${pageCount} halaman)`);
+    if (a < 1 || b > pageCount || a > b) throw new Error(`Range out of bounds: "${part}" (document has ${pageCount} pages)`);
     for (let i = a; i <= b; i++) out.push(i - 1);
   }
   return out;
@@ -43,8 +43,42 @@ export function parsePageRange(text, pageCount) {
 export function createOps(PDFLib) {
   const { PDFDocument, degrees, rgb, StandardFonts, BlendMode, LineCapStyle } = PDFLib;
 
-  async function load(bytes) {
+  /**
+   * Load a document. Without a password, encrypted files load undecrypted (check `doc.isEncrypted`).
+   * With a password, the document is decrypted; a wrong password throws.
+   */
+  async function load(bytes, password) {
+    if (password !== undefined) {
+      const doc = await PDFDocument.load(bytes, { password, updateMetadata: false });
+      removeOrphanEncryptDict(doc);
+      return doc;
+    }
     return PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  }
+
+  /** After decryption the old /Encrypt dictionary may linger as an orphan object; drop it so saved files are clean. */
+  function removeOrphanEncryptDict(doc) {
+    const { PDFDict, PDFName } = PDFLib;
+    for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
+      if (obj instanceof PDFDict && obj.get(PDFName.of('Filter')) === PDFName.of('Standard') && obj.has(PDFName.of('O')) && obj.has(PDFName.of('U'))) {
+        doc.context.delete(ref);
+      }
+    }
+  }
+
+  /** Try to open an encrypted document with an empty password (common for "owner-only" restrictions). */
+  async function tryEmptyPassword(bytes) {
+    try {
+      return await load(bytes, '');
+    } catch {
+      return null;
+    }
+  }
+
+  function insertBlankPage(doc, at) {
+    const ref = doc.getPageCount() ? doc.getPage(Math.max(0, Math.min(at, doc.getPageCount()) - 1)) : null;
+    const size = ref ? [ref.getWidth(), ref.getHeight()] : [595.28, 841.89];
+    doc.insertPage(at, size);
   }
 
   function rotatePage(doc, index, delta) {
@@ -54,20 +88,29 @@ export function createOps(PDFLib) {
   }
 
   function removePage(doc, index) {
-    if (doc.getPageCount() <= 1) throw new Error('Dokumen mesti ada sekurang-kurangnya satu halaman.');
+    if (doc.getPageCount() <= 1) throw new Error('A document must have at least one page.');
     doc.removePage(index);
   }
 
   function movePage(doc, from, to) {
     if (from === to) return;
+    // Move the page node in the page tree without deleting the page object
+    // (removePage() deletes the object, so it cannot be re-inserted).
     const page = doc.getPage(from);
-    doc.removePage(from);
-    doc.insertPage(to, page);
+    doc.catalog.removeLeafNode(from);
+    const parentRef = doc.catalog.insertLeafNode(page.ref, to);
+    page.node.setParent(parentRef);
+    doc.pageCache.invalidate();
   }
 
-  /** Sisip semua halaman dari dokumen lain pada kedudukan `at`. Pulangkan bilangan halaman disisip. */
-  async function insertDocument(doc, otherBytes, at) {
-    const other = await load(otherBytes);
+  /** Insert all pages of another document at position `at`. Returns the number of pages inserted. */
+  async function insertDocument(doc, otherBytes, at, password) {
+    const other = await load(otherBytes, password);
+    if (other.isEncrypted && password === undefined) {
+      const open = await tryEmptyPassword(otherBytes);
+      if (!open) throw new Error('One of the files is password protected. Open it on its own first.');
+      return insertDocument(doc, otherBytes, at, '');
+    }
     const copied = await doc.copyPages(other, other.getPageIndices());
     copied.forEach((p, i) => doc.insertPage(at + i, p));
     return copied.length;
@@ -111,8 +154,8 @@ export function createOps(PDFLib) {
   }
 
   /**
-   * Lukis (ratakan) anotasi ke dalam halaman. `annotsPerPage[i]` ialah senarai anotasi halaman i.
-   * Koordinat anotasi dalam ruang pengguna PDF (y ke atas).
+   * Draw (flatten) annotations into the pages. `annotsPerPage[i]` is the annotation list of page i.
+   * Annotation coordinates are in PDF user space (y up).
    */
   async function flattenAnnotations(doc, annotsPerPage) {
     let font = null;
@@ -169,7 +212,7 @@ export function createOps(PDFLib) {
     }
   }
 
-  /** Senarai medan borang yang boleh diisi. */
+  /** List fillable form fields. */
   function listFormFields(doc) {
     let form;
     try {
@@ -188,7 +231,7 @@ export function createOps(PDFLib) {
         if (kind === 'PDFOptionList') return { ...base, type: 'select', value: (f.getSelected() || [])[0] || '', options: f.getOptions() };
         if (kind === 'PDFRadioGroup') return { ...base, type: 'radio', value: f.getSelected() || '', options: f.getOptions() };
       } catch {
-        /* medan rosak: abaikan */
+        /* broken field: skip */
       }
       return { ...base, type: 'unsupported' };
     });
@@ -202,15 +245,25 @@ export function createOps(PDFLib) {
     else if (kind === 'PDFCheckBox') (value ? f.check() : f.uncheck());
     else if (kind === 'PDFDropdown' || kind === 'PDFOptionList') f.select(String(value));
     else if (kind === 'PDFRadioGroup') f.select(String(value));
-    else throw new Error('Jenis medan tidak disokong');
+    else throw new Error('Unsupported field type');
   }
 
-  /** Hasilkan bait PDF akhir: salin dokumen, ratakan anotasi, simpan. */
-  async function buildOutput(bytes, annotsPerPage) {
+  /**
+   * Produce the final PDF bytes: copy the document, flatten annotations, optionally encrypt, save.
+   * `security` = { userPassword, ownerPassword, permissions } or null.
+   */
+  async function buildOutput(bytes, annotsPerPage, security = null) {
     const copy = await load(bytes);
     if (annotsPerPage.some((a) => a && a.length)) await flattenAnnotations(copy, annotsPerPage);
+    if (security && security.userPassword) {
+      copy.encrypt({
+        userPassword: security.userPassword,
+        ownerPassword: security.ownerPassword || security.userPassword,
+        permissions: security.permissions || { printing: 'highResolution', modifying: true, copying: true, annotating: true, fillingForms: true, contentAccessibility: true, documentAssembly: true },
+      });
+    }
     return copy.save();
   }
 
-  return { load, rotatePage, removePage, movePage, insertDocument, extractPages, mergeAll, flattenAnnotations, listFormFields, setFormField, buildOutput };
+  return { load, tryEmptyPassword, insertBlankPage, rotatePage, removePage, movePage, insertDocument, extractPages, mergeAll, flattenAnnotations, listFormFields, setFormField, buildOutput };
 }
