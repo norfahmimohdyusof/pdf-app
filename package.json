@@ -1,7 +1,7 @@
 {
   "name": "helaian-pdf",
   "productName": "Helaian PDF",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Desktop PDF app: view, annotate, sign, stamp, merge, organize, protect and digitally sign PDFs.",
   "main": "src/main.js",
   "author": "Fahmi",
@@ -9,14 +9,19 @@
   "scripts": {
     "start": "electron .",
     "test": "node test/pdf-ops.test.mjs",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win --x64"
   },
   "build": {
     "appId": "com.helaian.pdf",
     "productName": "Helaian PDF",
     "files": [
       "src/**/*",
-      "package.json"
+      "build/icon.png",
+      "package.json",
+      "!node_modules/@napi-rs/**",
+      "!node_modules/pdfjs-dist/legacy/**",
+      "!node_modules/pdfjs-dist/web/**",
+      "!**/*.map"
     ],
     "fileAssociations": [
       {
@@ -27,13 +32,27 @@
     ],
     "win": {
       "target": [
-        "nsis"
-      ]
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    }
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Helaian PDF",
+      "artifactName": "Helaian-PDF-Setup-${version}.${ext}"
+    },
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "portable": {
+      "artifactName": "Helaian-PDF-Portable-${version}.${ext}"
+    },
+    "publish": null
   },
   "dependencies": {
     "@cantoo/pdf-lib": "^2.11.1",

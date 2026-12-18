@@ -82,6 +82,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 580,
     title: 'Helaian PDF',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     backgroundColor: '#eef3fb',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

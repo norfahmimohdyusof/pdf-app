@@ -38,7 +38,23 @@ Annotations, signatures and stamps stay editable while the app is open and are d
 | V, H, T, D, S, K | Select, Highlight, Text, Draw, Signature, Stamp tools |
 | Delete | Delete the selected annotation (or selected pages in Organize) |
 
-## Run it (development)
+## Download (no Node.js needed)
+
+Go to the repository's **Releases** page and download either:
+
+- `Helaian-PDF-Setup-x.y.z.exe`: installer with Start menu and desktop shortcuts, and opens `.pdf` files with Helaian PDF.
+- `Helaian-PDF-Portable-x.y.z.exe`: a single file you can run directly, for example from a USB drive.
+
+The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
+
+New releases are built automatically by GitHub Actions on Windows whenever a version tag is pushed:
+
+```bash
+npm version patch      # e.g. 0.3.0 -> 0.3.1, creates a git tag
+git push --follow-tags
+```
+
+## Run from source (development)
 
 Requires [Node.js](https://nodejs.org) 20 or newer.
 
@@ -51,15 +67,7 @@ npm start
 
 `npm install` prints some deprecation and audit warnings. They come from the build tool (electron-builder) and are not part of the app itself. Do not run `npm audit fix --force`, as it can install breaking versions.
 
-## Build the Windows installer (.exe)
-
-On a Windows PC:
-
-```bash
-npm run dist
-```
-
-The installer is written to `dist/` (for example `Helaian PDF Setup 0.2.0.exe`).
+To build the .exe files yourself on Windows: `npm run dist` (output in `dist/`).
 
 ## About digital signatures
 
