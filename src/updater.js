@@ -32,6 +32,14 @@ async function latestRelease() {
   return res.json();
 }
 
+/** Only ever open this repository's release pages, never a URL taken blindly from the network. */
+function releasePageUrl(rel) {
+  const base = `https://github.com/${REPO}/releases`;
+  const url = String(rel.html_url || '');
+  if (url.startsWith(`${base}/`)) return url;
+  return `${base}/latest`;
+}
+
 async function checkPortable(win, manual) {
   try {
     const rel = await latestRelease();
@@ -44,7 +52,7 @@ async function checkPortable(win, manual) {
         message: `F_PDF ${rel.tag_name.replace(/^v/, '')} is available`,
         detail: `You have version ${app.getVersion()}. Download the new version from GitHub?`,
       });
-      if (response === 0) shell.openExternal(rel.html_url);
+      if (response === 0) shell.openExternal(releasePageUrl(rel));
     } else if (manual) {
       dialog.showMessageBox(win, { type: 'info', message: 'You have the latest version.', detail: `F_PDF ${app.getVersion()}` });
     }

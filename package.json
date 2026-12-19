@@ -23,6 +23,13 @@
       "!node_modules/pdfjs-dist/web/**",
       "!**/*.map"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "fileAssociations": [
       {
         "ext": "pdf",
@@ -71,7 +78,7 @@
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
-    "electron": "^45.8.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   }
 }

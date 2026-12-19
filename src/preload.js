@@ -15,7 +15,11 @@ contextBridge.exposeInMainWorld('api', {
   certCreate: (opts) => ipcRenderer.invoke('cert-create', opts),
   signPdf: (pdf, options) => ipcRenderer.invoke('sign-pdf', { pdf, options }),
   takePendingPaths: () => ipcRenderer.invoke('take-pending-paths'),
-  pathForFile: (file) => webUtils.getPathForFile(file),
+  pathForFile: (file) => {
+    const p = webUtils.getPathForFile(file);
+    if (p) ipcRenderer.sendSync('grant-dropped-path', p);
+    return p;
+  },
   setTitle: (t) => ipcRenderer.send('set-title', t),
   onMenu: (cb) => ipcRenderer.on('menu', (_e, action) => cb(action)),
   onOpenPaths: (cb) => ipcRenderer.on('open-paths', (_e, paths) => cb(paths)),
