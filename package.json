@@ -1,7 +1,7 @@
 {
-  "name": "helaian-pdf",
-  "productName": "Helaian PDF",
-  "version": "0.3.0",
+  "name": "f-pdf",
+  "productName": "F_PDF",
+  "version": "0.4.0",
   "description": "Desktop PDF app: view, annotate, sign, stamp, merge, organize, protect and digitally sign PDFs.",
   "main": "src/main.js",
   "author": "Fahmi",
@@ -12,8 +12,8 @@
     "dist": "electron-builder --win --x64"
   },
   "build": {
-    "appId": "com.helaian.pdf",
-    "productName": "Helaian PDF",
+    "appId": "com.fpdf.app",
+    "productName": "F_PDF",
     "files": [
       "src/**/*",
       "build/icon.png",
@@ -42,23 +42,30 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Helaian PDF",
-      "artifactName": "Helaian-PDF-Setup-${version}.${ext}"
+      "shortcutName": "F_PDF",
+      "artifactName": "F_PDF-Setup-${version}.${ext}"
     },
     "directories": {
       "buildResources": "build",
       "output": "dist"
     },
     "portable": {
-      "artifactName": "Helaian-PDF-Portable-${version}.${ext}"
+      "artifactName": "F_PDF-Portable-${version}.${ext}"
     },
-    "publish": null
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "norfahmimohdyusof",
+        "repo": "pdf-app"
+      }
+    ]
   },
   "dependencies": {
     "@cantoo/pdf-lib": "^2.11.1",
     "@signpdf/placeholder-pdf-lib": "^4.1.0",
     "@signpdf/signer-p12": "^4.1.0",
     "@signpdf/signpdf": "^4.1.0",
+    "electron-updater": "^6.8.11",
     "node-forge": "^1.4.5",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438"

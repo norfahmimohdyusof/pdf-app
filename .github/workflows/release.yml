@@ -23,11 +23,17 @@ jobs:
         run: npx electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: Helaian-PDF-Windows
-          path: dist/*.exe
+          name: F_PDF-Windows
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.exe
+          files: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
           generate_release_notes: true

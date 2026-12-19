@@ -1,4 +1,4 @@
-# Helaian PDF
+# F_PDF
 
 A desktop PDF app for Windows (also runs on macOS and Linux), built with Electron, [pdf.js](https://github.com/mozilla/pdf.js), [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib) and [@signpdf](https://github.com/vbuch/node-signpdf).
 
@@ -42,8 +42,10 @@ Annotations, signatures and stamps stay editable while the app is open and are d
 
 Go to the repository's **Releases** page and download either:
 
-- `Helaian-PDF-Setup-x.y.z.exe`: installer with Start menu and desktop shortcuts, and opens `.pdf` files with Helaian PDF.
-- `Helaian-PDF-Portable-x.y.z.exe`: a single file you can run directly, for example from a USB drive.
+- `F_PDF-Setup-x.y.z.exe`: installer with Start menu and desktop shortcuts, and opens `.pdf` files with F_PDF.
+- `F_PDF-Portable-x.y.z.exe`: a single file you can run directly, for example from a USB drive.
+
+**Updates:** the installed version checks GitHub Releases on start-up (and every 4 hours), downloads new versions in the background and asks you to restart. The portable version tells you when a new version is available and opens the download page. You can also use **Help → Check for Updates…**.
 
 The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 

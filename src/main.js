@@ -3,6 +3,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron')
 const path = require('path');
 const fs = require('fs/promises');
 const signing = require('./signing');
+const updater = require('./updater');
 
 let win = null;
 let pendingPaths = [];
@@ -71,6 +72,18 @@ function buildMenu() {
         item('Delete Page', 'deletePage'),
       ],
     },
+    {
+      label: 'Help',
+      submenu: [
+        { label: 'Check for Updates…', click: () => updater.checkForUpdates(() => win, true) },
+        { label: 'F_PDF on GitHub', click: () => shell.openExternal('https://github.com/norfahmimohdyusof/pdf-app') },
+        { type: 'separator' },
+        {
+          label: 'About F_PDF',
+          click: () => dialog.showMessageBox(win, { type: 'info', message: `F_PDF ${app.getVersion()}`, detail: 'View, annotate, sign, stamp, merge, organize and protect PDF documents.' }),
+        },
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -81,7 +94,7 @@ function createWindow() {
     height: 880,
     minWidth: 900,
     minHeight: 580,
-    title: 'Helaian PDF',
+    title: 'F_PDF',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     backgroundColor: '#eef3fb',
     webPreferences: {
@@ -97,7 +110,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.on('close', async (e) => {
-    if (win.forceClose) return;
+    if (win.forceClose || win.allowUpdateQuit) return;
     e.preventDefault();
     const dirty = await win.webContents.executeJavaScript('window.__isDirty && window.__isDirty()').catch(() => false);
     if (dirty) {
@@ -222,6 +235,7 @@ if (!gotLock) {
     pendingPaths = pdfPathsFromArgv(process.argv);
     buildMenu();
     createWindow();
+    updater.startUpdateChecks(() => win);
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

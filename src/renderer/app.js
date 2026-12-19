@@ -1,4 +1,4 @@
-// Helaian PDF — main UI.
+// F_PDF — main UI.
 import * as pdfjsLib from '../../node_modules/pdfjs-dist/build/pdf.mjs';
 import * as PDFLib from '../../node_modules/@cantoo/pdf-lib/dist/pdf-lib.esm.js';
 import { createOps, parsePageRange } from './pdf-ops.mjs';
@@ -68,7 +68,7 @@ async function guard(fn) {
 }
 function updateTitle() {
   const name = state.fileName || 'No document';
-  api.setTitle(`${state.dirty ? '• ' : ''}${name} — Helaian PDF`);
+  api.setTitle(`${state.dirty ? '• ' : ''}${name} — F_PDF`);
   $('#fileName').textContent = state.doc ? `${state.fileName}${state.dirty ? ' (unsaved)' : ''}` : '';
   $('#secBadge').classList.toggle('hidden', !(state.doc && state.security));
 }

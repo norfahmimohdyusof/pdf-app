@@ -78,7 +78,7 @@ async function signPdf(pdfBytes, o) {
     location: o.location || '',
     signingTime,
     widgetRect,
-    appName: 'Helaian PDF',
+    appName: 'F_PDF',
   });
   const withPlaceholder = await doc.save({ useObjectStreams: false });
   const signer = new P12Signer(Buffer.from(o.p12), { passphrase: o.password || '' });
