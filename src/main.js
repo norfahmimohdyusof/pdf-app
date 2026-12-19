@@ -1,15 +1,30 @@
 // Electron main process: window, menu, file dialogs, disk access and digital signing.
-const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const signing = require('./signing');
 const updater = require('./updater');
+const access = require('./file-access');
 
 let win = null;
 let pendingPaths = [];
 
 function pdfPathsFromArgv(argv) {
-  return argv.slice(1).filter((a) => a.toLowerCase().endsWith('.pdf'));
+  const paths = argv.slice(1).filter((a) => a.toLowerCase().endsWith('.pdf'));
+  paths.forEach(access.grantFile);
+  return paths;
+}
+
+/** Reject an IPC call that does not come from the app's own page. */
+function checkSender(e) {
+  const url = (e.senderFrame && e.senderFrame.url) || '';
+  if (!win || e.sender !== win.webContents || !url.startsWith('file://')) throw new Error('Blocked request.');
+}
+function handle(channel, fn) {
+  ipcMain.handle(channel, (e, ...args) => {
+    checkSender(e);
+    return fn(e, ...args);
+  });
 }
 
 function sendMenu(action) {
@@ -58,7 +73,7 @@ function buildMenu() {
         item('Fit Width', 'fitWidth', 'CmdOrCtrl+0'),
         { type: 'separator' },
         { role: 'togglefullscreen', label: 'Full Screen' },
-        { role: 'toggleDevTools', label: 'Developer Tools' },
+        ...(app.isPackaged ? [] : [{ role: 'toggleDevTools', label: 'Developer Tools' }]),
       ],
     },
     {
@@ -102,13 +117,20 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      devTools: !app.isPackaged,
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (/^https:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // The window only ever shows the app's own page: never navigate away (e.g. a dropped file or link).
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('will-redirect', (e) => e.preventDefault());
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   win.on('close', async (e) => {
     if (win.forceClose || win.allowUpdateQuit) return;
     e.preventDefault();
@@ -130,33 +152,38 @@ function createWindow() {
 }
 
 async function readFiles(paths) {
+  if (!Array.isArray(paths) || paths.some((p) => !access.canRead(p))) throw new Error('This file was not opened by you.');
   return Promise.all(paths.map(async (p) => ({ path: p, name: path.basename(p), data: new Uint8Array(await fs.readFile(p)) })));
 }
 
-ipcMain.handle('open-dialog', async (_e, { multi = false, title } = {}) => {
+handle('open-dialog', async (_e, { multi = false, title } = {}) => {
   const res = await dialog.showOpenDialog(win, {
     title: title || 'Open PDF',
     properties: multi ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
   });
   if (res.canceled) return [];
+  res.filePaths.forEach(access.grantFile);
   return readFiles(res.filePaths);
 });
 
-ipcMain.handle('read-paths', async (_e, paths) => readFiles(paths));
+handle('read-paths', async (_e, paths) => readFiles(paths));
 
-ipcMain.handle('save-dialog', async (_e, { defaultName, title, ext = 'pdf' } = {}) => {
+handle('save-dialog', async (_e, { defaultName, title, ext = 'pdf' } = {}) => {
   const filters = ext === 'p12' ? [{ name: 'Certificate (PKCS#12)', extensions: ['p12', 'pfx'] }] : [{ name: 'PDF Documents', extensions: ['pdf'] }];
   const res = await dialog.showSaveDialog(win, { title: title || 'Save PDF', defaultPath: defaultName || 'document.pdf', filters });
-  return res.canceled ? null : res.filePath;
+  if (res.canceled) return null;
+  access.grantFile(res.filePath);
+  return res.filePath;
 });
 
-ipcMain.handle('write-file', async (_e, { filePath, data }) => {
+handle('write-file', async (_e, { filePath, data }) => {
+  if (!access.canWrite(filePath)) throw new Error('Saving to this location was not chosen by you.');
   await fs.writeFile(filePath, Buffer.from(data));
   return true;
 });
 
-ipcMain.handle('confirm', async (_e, { message, detail, buttons }) => {
+handle('confirm', async (_e, { message, detail, buttons }) => {
   const btns = buttons || ['Yes', 'Cancel'];
   const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: btns, defaultId: 0, cancelId: btns.length - 1, message, detail });
   return response;
@@ -164,21 +191,25 @@ ipcMain.handle('confirm', async (_e, { message, detail, buttons }) => {
 
 // ---- Images ----
 const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'];
-ipcMain.handle('open-images', async () => {
+handle('open-images', async () => {
   const res = await dialog.showOpenDialog(win, {
     title: 'Choose images',
     properties: ['openFile', 'multiSelections'],
     filters: [{ name: 'Images', extensions: IMAGE_EXT }],
   });
   if (res.canceled) return [];
+  res.filePaths.forEach(access.grantFile);
   return readFiles(res.filePaths);
 });
-ipcMain.handle('choose-folder', async (_e, { title } = {}) => {
+handle('choose-folder', async (_e, { title } = {}) => {
   const res = await dialog.showOpenDialog(win, { title: title || 'Choose a folder', properties: ['openDirectory', 'createDirectory'] });
-  return res.canceled ? null : res.filePaths[0];
+  if (res.canceled) return null;
+  access.grantFolder(res.filePaths[0]);
+  return res.filePaths[0];
 });
 /** Write into a folder without overwriting: "name.pdf", then "name (2).pdf", ... Returns the path used. */
-ipcMain.handle('write-unique', async (_e, { dir, name, data }) => {
+handle('write-unique', async (_e, { dir, name, data }) => {
+  if (!access.canWriteInFolder(dir, name)) throw new Error('Saving to this folder was not chosen by you.');
   const ext = path.extname(name);
   const stem = path.basename(name, ext);
   for (let n = 1; n < 1000; n++) {
@@ -194,7 +225,7 @@ ipcMain.handle('write-unique', async (_e, { dir, name, data }) => {
 });
 
 // ---- Digital signatures ----
-ipcMain.handle('cert-open', async () => {
+handle('cert-open', async () => {
   const res = await dialog.showOpenDialog(win, {
     title: 'Choose your digital ID',
     properties: ['openFile'],
@@ -204,18 +235,29 @@ ipcMain.handle('cert-open', async () => {
   const p = res.filePaths[0];
   return { path: p, name: path.basename(p), data: new Uint8Array(await fs.readFile(p)) };
 });
-ipcMain.handle('cert-info', async (_e, { p12, password }) => signing.readCertificateInfo(p12, password));
-ipcMain.handle('cert-create', async (_e, opts) => signing.createSelfSignedP12(opts));
-ipcMain.handle('sign-pdf', async (_e, { pdf, options }) => signing.signPdf(pdf, options));
+handle('cert-info', async (_e, { p12, password }) => signing.readCertificateInfo(p12, password));
+handle('cert-create', async (_e, opts) => signing.createSelfSignedP12(opts));
+handle('sign-pdf', async (_e, { pdf, options }) => signing.signPdf(pdf, options));
 
-ipcMain.handle('take-pending-paths', () => {
+// Drag-and-drop: the preload script resolves a real dropped File to its path and registers it here.
+ipcMain.on('grant-dropped-path', (e, p) => {
+  try {
+    checkSender(e);
+    access.grantFile(p);
+    e.returnValue = true;
+  } catch {
+    e.returnValue = false;
+  }
+});
+
+handle('take-pending-paths', () => {
   const p = pendingPaths;
   pendingPaths = [];
   return p;
 });
 
-ipcMain.on('set-title', (_e, title) => {
-  if (win) win.setTitle(title);
+ipcMain.on('set-title', (e, title) => {
+  if (win && e.sender === win.webContents) win.setTitle(String(title).slice(0, 300));
 });
 
 const gotLock = app.requestSingleInstanceLock();
@@ -233,6 +275,9 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     pendingPaths = pdfPathsFromArgv(process.argv);
+    // The app needs no camera, microphone, location, notifications etc.
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
     buildMenu();
     createWindow();
     updater.startUpdateChecks(() => win);
